@@ -622,6 +622,30 @@ Things that are deliberate, or upstream, and will look like bugs otherwise:
   machine that needed real Homebrew.
 - **`btop` is `os = ["linux"]`** — its aqua backend has no darwin build. macOS
   takes it from brew.
+- **`claude` cannot be installed from aqua on mise 2026.8.4.** The
+  aqua-registry entry moved to GitHub Releases on 2026-08-08, behind a
+  `version_override` that re-states `type: github_release`. mise compares an
+  override's type against its own default, so an explicit `github_release`
+  reads as unset and the base entry's `type: http` survives — and that entry
+  carries no url, so the install dies with `builder error: relative URL
+  without a base` and takes the whole tools phase of `mise up` with it. Fixed
+  upstream in jdx/mise#11901, merged hours after 2026.8.4 was cut. Until a
+  release carries it, install the same binary from the registry's own http
+  fallback — and then throw the version cache away:
+
+  ```bash
+  MISE_DISABLE_BACKENDS=aqua mise install claude@"$(mise latest claude)"
+  rm -f ~/Library/Caches/mise/claude/remote_versions-*
+  ```
+
+  Both halves are load-bearing, and this is why `"http:claude"` is not simply
+  declared in `[tools]` instead. The http version list carries no release
+  dates, so nothing resolved through it can be held back by
+  `minimum_release_age` — a bare `MISE_DISABLE_BACKENDS=aqua mise install
+  claude` takes the newest release *and* caches that dateless list under the
+  short name, after which plain `mise up` silently upgrades past the
+  quarantine (ADR 0006). Naming the version keeps this install eligible;
+  dropping the cache keeps the next `mise up` honest.
 - **The dotfiles phase is all-or-nothing on pre-existing files.** If any target
   mise would symlink already exists as a real file, it lists every conflict and
   applies *nothing* — so a first run on a machine that already had AstroNvim,
