@@ -54,3 +54,14 @@ live:
   voice: sol
 dev: 
   autoqaConsent: granted
+task: 
+  maxEffort: medium
+  enableEffort: false
+  agentModelOverrides: 
+    task: "@task"
+    scout: "@smol"
+    sonic: "@smol"
+    librarian: "@smol"
+    designer: "@designer"
+    reviewer: "@slow"
+    security-reviewer: "@default"
