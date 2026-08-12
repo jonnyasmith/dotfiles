@@ -111,9 +111,8 @@ to each if you would rather not get an elevation prompt for `Program Files`.
 
 **Aliases deliberately not ported** from `home/.config/zsh/aliases.zsh`:
 `auu` / `nuu` (apt and nala — those belong in WSL, see `docs/wsl.md`), `buu`
-(Homebrew), `code` (aliased to `code-insiders` on macOS; Windows installs
-stable), `wtc` / `wtr` / `wtl` (the `worktree` helper they call is not in this
-repo), and `flush`, `sniff`, `httpdump`, `cleanup`, `fs`, `emptytrash`,
+(Homebrew), `wtc` / `wtr` / `wtl` (the `worktree` helper they call is not in
+this repo), and `flush`, `sniff`, `httpdump`, `cleanup`, `fs`, `emptytrash`,
 `hidedesktop`, `showdesktop`, the `GET`/`HEAD`/`POST` `lwp-request` loop and
 the `grep`/`df`/`du` coreutils wrappers — macOS- or GNU-only, with no Windows
 equivalent worth faking.

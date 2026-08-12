@@ -8,7 +8,6 @@ else # OS X `ls`
 fi
 
 alias vim="nvim"
-alias code="code-insiders"
 
 # bat detects a non-tty and emits plain undecorated text, so `cat file | …`
 # and `$(cat file)` are unchanged; `command cat` bypasses. Guarded because a
