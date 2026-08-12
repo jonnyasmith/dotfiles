@@ -66,7 +66,16 @@ alias ...='cd ../..'
 alias ....="cd ../../.."
 alias .....="cd ../../../.."
 
-alias la="ls -AF ${colorflag}"
+# lsd emits plain undecorated output to a non-tty, so `ls | …` is unchanged,
+# and `command ls` bypasses. Guarded like the bat alias above: a shell started
+# before `mise bootstrap` has no lsd and must not lose ls. $colorflag is not
+# passed through — lsd colours by default, and its `-G` means --gitsort.
+if command -v lsd > /dev/null 2>&1; then
+    alias ls="lsd"
+    alias la="ls -AF"
+else
+    alias la="ls -AF ${colorflag}"
+fi
 alias ll="ls -l"
 alias lla="ls -la"
 alias lld="ls -l | grep ^d"

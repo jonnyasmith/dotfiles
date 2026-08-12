@@ -208,6 +208,9 @@ herdr = "latest"
 jq = "latest"
 just = "latest"
 lazygit = "latest"
+# The `ls` alias in home/.config/zsh/aliases.zsh, which falls back to the
+# system `ls` when this is missing.
+lsd = "latest"
 neovim = "latest"
 ninja = "latest"
 # Registry name is the repo (`oh-my-pi`); the binary is `omp`.
