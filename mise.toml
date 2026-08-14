@@ -29,6 +29,13 @@ idiomatic_version_file_enable_tools = ["node", "python"]
 # docs/adr/0006-fuzzy-resolution-is-quarantined-for-seven-days.md.
 minimum_release_age = "7d"
 
+# Without this, a PATH edit *after* `mise activate` wins — and .zshrc prepends
+# ~/.antigravity/bin and ~/.opencode/bin below it. That pushed mise's install
+# dirs behind /usr/bin, so tasks resolved python3 to Xcode's 3.9 and every
+# check that parses TOML died on `No module named 'tomllib'`. See
+# docs/adr/0007-mise-shims-lead-path-except-in-interactive-shells.md.
+activate_aggressive = true
+
 # ---------------------------------------------------------------- dotfiles --
 #
 # Mode selection: docs/agents/coding-standards.md. `{}` mirrors the
