@@ -23,47 +23,29 @@ layers stay where they are — `[bootstrap.packages]` + `Brewfile` for packages,
 - `check:shell` stops extracting task bodies out of TOML. It keeps the
   extractor for `[bootstrap.hooks.*]` only, which stay inline.
 
-## Verify these three things first
+## Discovery — settled
 
-Each is load-bearing and none is confirmed. Resolve all three before writing
-any files.
-
-**1. Where are file tasks discovered from, given the global config is a
-symlink?**
-
-Default search paths are relative to the *config root*. For the global config
-that appears to be `$HOME`, not `~/.dotfiles` — `check:tasks` already unsets
-`MISE_CONFIG_ROOT` with the note that "a nested mise inherits it as `$HOME`".
-If so, `~/.dotfiles/mise-tasks/` is invisible when the shell is outside the
-repo.
-
-```bash
-mise config get task_config 2>/dev/null
-cd ~ && mise tasks --json | head -20      # what does Source say?
-```
-
-**2. Does `[task_config] includes` accept an absolute or `~/` path?**
-
-If it does, this is the fix for (1) and the plan is straightforward:
+Tested against mise 2026.8.5. `[task_config] includes` accepts an absolute
+path **and** a `~/`-prefixed one, and the file task runs. So add this to
+`mise.toml` and the config-root question stops mattering entirely — `includes`
+*replaces* the default search paths rather than extending them, so discovery no
+longer depends on where mise thinks the config root is:
 
 ```toml
 [task_config]
 includes = ["~/.dotfiles/mise-tasks"]
 ```
 
-Note `includes` **replaces** the default search paths rather than extending
-them. Test with a throwaway task before committing to it.
+Two consequences of `includes` replacing the defaults, both wanted here:
 
-**3. Does a `#!/usr/bin/env pwsh` file task work on Windows?**
+- `mise-tasks/` at the repo root is found from any directory, including `~`.
+- Nothing else is searched, so a stray `.mise/tasks` in an unrelated project
+  cannot inject a task into the global namespace.
 
-`windows_default_file_shell_args` defaults to `cmd /c`. `setup:windows` is the
-only pwsh task. If the shebang is not honoured, leave that one task in
-`mise.windows.toml` as TOML and say so in a comment.
-
-If (2) fails, the fallback is `[dotfiles]` linking `~/.config/mise/tasks` →
-`~/.dotfiles/mise-tasks`, which is already a default search path. Prefer
-`includes` if it works: one less symlink, and it does not depend on
-`[dotfiles]` having run.
+**`setup:windows` stays in `mise.windows.toml` as TOML.** It is the only pwsh
+task, `windows_default_file_shell_args` defaults to `cmd /c`, and there is no
+Windows box here to test a `#!/usr/bin/env pwsh` shebang against. One TOML task
+is not worth blocking the other twenty-one. Revisit from a Windows machine.
 
 ## The design decision this forces
 
@@ -161,11 +143,11 @@ Notes on specific tasks:
 
 ## Steps
 
-1. **Verify the three unknowns.** Record the answers in this file as you go.
-2. **Scaffold.** Create `mise-tasks/{check,dev,setup}/`. Add whichever of
-   `[task_config] includes` or the `[dotfiles]` symlink resolved (1). Move one
-   task — `check:fmt` is a good canary, it is short and self-contained. Confirm
-   `mise tasks` lists it with its description and `mise run check:fmt` passes.
+1. **Scaffold.** Create `mise-tasks/{check,dev,setup}/` and add the
+   `[task_config] includes` line above to `mise.toml`. Move one task —
+   `check:fmt` is a good canary, it is short and self-contained. Confirm
+   `mise tasks` lists it with its description, that `mise run check:fmt` passes,
+   and that both still work from `~` rather than the repo.
 3. **Move the shell tasks.** Twelve of them. Body verbatim, add shebang and
    `#MISE description`, `chmod +x`, delete the TOML block. Comments move with
    the body — they are the reason each guard exists.
