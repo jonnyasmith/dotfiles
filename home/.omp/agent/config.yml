@@ -1,5 +1,4 @@
 modelRoles: 
-  default: anthropic/claude-opus-5:medium
   smol: anthropic/claude-opus-5:medium
   slow: anthropic/claude-opus-5:medium
   designer: anthropic/claude-opus-5:medium
@@ -7,6 +6,7 @@ modelRoles:
   advisor: openai-codex/gpt-5.6-sol:medium
   task: anthropic/claude-opus-5:medium
   REVIEWER: openai-codex/gpt-5.6-sol:medium
+  default: anthropic/claude-opus-5:medium
 symbolPreset: nerd
 theme: 
   dark: titanium
