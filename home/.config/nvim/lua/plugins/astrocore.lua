@@ -89,16 +89,22 @@ return {
         -- which-key group label for the Markdown prefix
         ["<Leader>m"] = { desc = "Markdown" },
 
-        -- Preview: HTML opens straight in the system browser (markdown-preview
-        -- only renders markdown); everything else goes to markdown-preview.
+        -- Preview: HTML opens straight in the system browser; markdown goes to
+        -- markdown-preview. Its :MarkdownPreview* commands are buffer-local
+        -- (defined per FileType), so call the autoload function directly
+        -- instead of the command, which raises E492 outside a markdown buffer.
         ["<Leader>mp"] = {
           function()
-            if vim.bo.filetype == "html" then
+            local ft = vim.bo.filetype
+            if ft == "html" then
               vim.cmd "silent! update"
               local ok, err = vim.ui.open(vim.api.nvim_buf_get_name(0))
               if not ok then vim.notify(tostring(err), vim.log.levels.ERROR) end
+            elseif ft == "markdown" then
+              require("lazy").load { plugins = { "markdown-preview.nvim" } }
+              vim.fn["mkdp#util#toggle_preview"]()
             else
-              vim.cmd "MarkdownPreviewToggle"
+              vim.notify("No preview for filetype '" .. ft .. "'", vim.log.levels.WARN)
             end
           end,
           desc = "Preview in browser",
