@@ -89,8 +89,20 @@ return {
         -- which-key group label for the Markdown prefix
         ["<Leader>m"] = { desc = "Markdown" },
 
-        -- Markdown Live Preview
-        ["<Leader>mp"] = { "<cmd>MarkdownPreviewToggle<cr>", desc = "Toggle preview" },
+        -- Preview: HTML opens straight in the system browser (markdown-preview
+        -- only renders markdown); everything else goes to markdown-preview.
+        ["<Leader>mp"] = {
+          function()
+            if vim.bo.filetype == "html" then
+              vim.cmd "silent! update"
+              local ok, err = vim.ui.open(vim.api.nvim_buf_get_name(0))
+              if not ok then vim.notify(tostring(err), vim.log.levels.ERROR) end
+            else
+              vim.cmd "MarkdownPreviewToggle"
+            end
+          end,
+          desc = "Preview in browser",
+        },
         ["<Leader>mo"] = { "<cmd>MarkdownPreview<cr>", desc = "Open preview" },
         ["<Leader>ms"] = { "<cmd>MarkdownPreviewStop<cr>", desc = "Stop preview" },
 
