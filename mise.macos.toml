@@ -23,8 +23,8 @@ login_shell = "/bin/zsh"
 # ---------------------------------------------------------- macOS defaults --
 
 [bootstrap.macos.defaults]
-"NSGlobalDomain" = { AppleShowAllExtensions = true }
-"com.apple.dock" = { autohide = true }
+"NSGlobalDomain" = { AppleShowAllExtensions = true, _HIHideMenuBar = false }
+"com.apple.dock" = { autohide = false }
 "com.apple.finder" = { FXDefaultSearchScope = "SCcf", ShowStatusBar = true, FXEnableExtensionChangeWarning = false, WarnOnEmptyTrash = false }
 "com.apple.driver.AppleBluetoothMultitouch.trackpad" = { Clicking = true }
 
