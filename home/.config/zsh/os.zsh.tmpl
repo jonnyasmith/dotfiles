@@ -56,4 +56,43 @@ alias cleanup="find . -name '*.DS_Store' -type f -ls -delete"
 # macOS-only: no portable Linux equivalent worth faking.
 alias hidedesktop="defaults write com.apple.finder CreateDesktop -bool false && killall Finder"
 alias showdesktop="defaults write com.apple.finder CreateDesktop -bool true && killall Finder"
+
+# A display-sleep assertion also suppresses the idle screen saver; disablesleep
+# alone only changes system sleep. Track our process so allowsleep leaves other
+# caffeinate sessions running.
+unalias keepawake allowsleep 2>/dev/null || true
+
+_keepawake_pid() {
+    local pid_file="${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/keepawake.pid"
+    local pid
+    [[ -r "$pid_file" ]] || return 1
+    read -r pid < "$pid_file"
+    [[ "$pid" == <-> ]] || return 1
+    [[ "$(/bin/ps -p "$pid" -o command= 2>/dev/null)" == '/usr/bin/caffeinate -di' ]] || return 1
+    print -r -- "$pid"
+}
+
+function keepawake() {
+    local pid_file="${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/keepawake.pid"
+    local pid
+    mkdir -p "${pid_file:h}" || return
+    sudo /usr/bin/pmset -a disablesleep 1 || return
+    if ! pid=$(_keepawake_pid); then
+        /usr/bin/nohup /usr/bin/caffeinate -di </dev/null >/dev/null 2>&1 &!
+        pid=$!
+        print -r -- "$pid" >| "$pid_file" || { kill "$pid"; return 1; }
+    fi
+    print -r -- '  + Keeping the system and display awake; idle screen saver inhibited'
+}
+
+function allowsleep() {
+    local pid_file="${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/keepawake.pid"
+    local pid
+    sudo /usr/bin/pmset -a disablesleep 0 || return
+    if pid=$(_keepawake_pid); then
+        kill "$pid" || return
+    fi
+    [[ ! -f "$pid_file" ]] || command rm -- "$pid_file" || return
+    print -r -- '  + Normal sleep and idle screen saver behaviour restored'
+}
 {%- endif %}

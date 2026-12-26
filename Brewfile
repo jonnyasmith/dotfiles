@@ -58,5 +58,3 @@ cask "repo-prompt"
 cask "slack"
 cask "todoist-app"
 cask "visual-studio-code"
-# The `code` alias in home/.config/zsh/aliases.zsh points at this one on macOS.
-cask "visual-studio-code@insiders"
