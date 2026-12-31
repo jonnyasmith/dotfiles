@@ -168,11 +168,11 @@ export class ProjectStore {
 		return path.join(this.memoryDir(slug), "MEMORY.md");
 	}
 
-	create(name: string, cwd: string, goal?: string): Project {
+	create(name: string, cwd: string): Project {
 		const slug = slugify(name);
 		if (!slug) throw new Error("A project name needs at least one letter or digit.");
 		if (fs.existsSync(this.dir(slug))) throw new Error(`Project "${slug}" already exists.`);
-		const project: Project = { slug, name: name.trim(), goal, cwd, folders: [], tracked: true, createdAt: Date.now() };
+		const project: Project = { slug, name: name.trim(), cwd, folders: [], tracked: true, createdAt: Date.now() };
 		for (const sub of ["memory", "files", "threads"]) {
 			fs.mkdirSync(path.join(this.dir(slug), sub), { recursive: true });
 		}

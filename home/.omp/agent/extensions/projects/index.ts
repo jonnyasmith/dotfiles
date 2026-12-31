@@ -543,8 +543,7 @@ export default function (pi: ExtensionAPI) {
 	const create = async (name: string, ctx: ExtensionCommandContext) => {
 		const chosen = name || (await ctx.ui.input("Project name", "One stream of work you will keep adding to"));
 		if (!chosen?.trim()) return;
-		const goal = await ctx.ui.input("Goal (optional)", "Hold p95 API latency under 200 ms");
-		const project = store.create(chosen, ctx.cwd, goal?.trim() || undefined);
+		const project = store.create(chosen, ctx.cwd);
 		if ((await ctx.newSession()).cancelled) {
 			// Nothing refers to it yet, so a cancelled start leaves no trace.
 			fs.rmSync(store.dir(project.slug), { recursive: true });
