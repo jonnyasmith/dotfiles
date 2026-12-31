@@ -221,10 +221,10 @@ index 0000000..d64af29
 +
 +main()
 diff --git a/over9k/main.js b/over9k/main.js
-index d367078..f9a4d00 100644
+index d367078..4cb1c77 100644
 --- a/over9k/main.js
 +++ b/over9k/main.js
-@@ -152,6 +152,46 @@ const SSH_PROCS = `for p in $(pgrep -x 'ssh|mosh|mosh-client|tailscale|et'); do
+@@ -152,6 +152,48 @@ const SSH_PROCS = `for p in $(pgrep -x 'ssh|mosh|mosh-client|tailscale|et'); do
    t=$(tr '\\0' '\\n' < /proc/$p/environ 2>/dev/null | sed -n 's/^HC_TERMINAL_ID=//p')
    [ -n "$t" ] && printf '%s\\t%s\\t%s\\n' "$t" "$(readlink /proc/$p/cwd)" "$(tr '\\0' '\\t' < /proc/$p/cmdline)"
  done`;
@@ -241,21 +241,23 @@ index d367078..f9a4d00 100644
 +    except (OSError, TypeError): return False
 +    return True
 +for d in glob.glob(os.path.expanduser("~/.omp/agent/projects/*/")):
-+    waits = {}
++    waits = {} # kept apart by the extension's first version, until the coordinator reloads
 +    try: waits = {w["thread"]: w["on"] for w in json.load(open(d + "waits.json", encoding="utf-8"))}
 +    except Exception: pass
 +    for f in glob.glob(d + "threads/*.json"):
 +        try:
 +            t = json.load(open(f, encoding="utf-8"))
 +            if not t.get("terminal"): continue
-+            state, why, on = t.get("state"), t.get("summary"), waits.get(t["id"])
++            state, why, on = t.get("state"), t.get("summary"), t.get("waitingOn") or waits.get(t["id"])
 +            if state == "working": s = "working" if alive(t.get("pid")) else "failed"
++            elif state == "resolved": s = "done"
++            elif t.get("needsUser"): s, why = "you", t.get("next")
 +            elif state == "failed": s = "failed"
-+            elif t.get("ask"): s, why = "you", t["ask"]
++            elif (t.get("undecided") or {}).get("gaveUp"): s, why = "you", "its coordinator has not decided what happens next"
 +            elif on: s, why = "waiting", "on " + ", ".join(on)
 +            elif state == "waiting": s = "waiting"
 +            elif state == "blocked" and time.time() - t["updatedAt"] / 1000 > 120: s = "you"
-+            elif state in ("done", "review", "resolved"): s = "done"
++            elif state in ("done", "review"): s = "done"
 +            else: s = "idle"
 +            out[t["terminal"]] = {"state": s, "why": (why or "")[:200]}
 +        except Exception: pass
@@ -271,7 +273,7 @@ index d367078..f9a4d00 100644
  // The destination in a connection's words, and how: the first word that isn't
  // an option (or an option's value); tailscale only counts as "tailscale ssh".
  function sshDestination(args) {
-@@ -215,7 +255,7 @@ const LINK_COLORS = ["#5b8def", "#e3814f", "#3fae6a", "#d9649a", "#8b7cf6", "#22
+@@ -215,7 +257,7 @@ const LINK_COLORS = ["#5b8def", "#e3814f", "#3fae6a", "#d9649a", "#8b7cf6", "#22
  // `icon`: BOT for an agent run in a terminal of its own (Herdr's: Codex, Pi,
  // Claude), SUB (a smaller, round robot) for a Claude Code subagent, CPU for a
  // process (a server, a build).
@@ -280,7 +282,7 @@ index d367078..f9a4d00 100644
  // A Claude Code session's scheduled prompt (CronCreate, /loop).
  const CLOCK = "mods/over9k/clock.svg";
  // A chip linking what an agent started with the space it works in: "out" on its
-@@ -261,6 +301,13 @@ const OPTIONS = { keepUpToDate: false, layout: "expanded", model: true, effort:
+@@ -261,6 +303,13 @@ const OPTIONS = { keepUpToDate: false, layout: "expanded", model: true, effort:
    subModel: true, subEffort: true, subContext: true, subTime: true };
  
  // Model families with a logo of their own, a badge on the agent's icon.
@@ -294,7 +296,7 @@ index d367078..f9a4d00 100644
  const FAMILY = [{ match: /qwen/i, icon: "mods/over9k/qwen.svg", color: "#6f69f7" }];
  function badge(el, fam, bg) {
    if (!fam) return el;
-@@ -378,6 +425,10 @@ export default class Spaces extends View {
+@@ -378,6 +427,10 @@ export default class Spaces extends View {
      this.wasWorking = {};
      // Agents whose sub-agents are shown (folded by default).
      try { this.subsOpen = new Set(JSON.parse(localStorage.getItem("agents.subsOpen") ?? "[]")); } catch { this.subsOpen = new Set(); }
@@ -305,7 +307,7 @@ index d367078..f9a4d00 100644
      // The filter at the top (filterBar): null shows everything, else only agents
      // in that state (FILTERS) and the spaces they're in.
      try { this.filter = localStorage.getItem("agents.filter") || null; } catch { this.filter = null; }
-@@ -699,11 +750,25 @@ export default class Spaces extends View {
+@@ -699,11 +752,25 @@ export default class Spaces extends View {
            const r = await (m ? exec("python3", ["-c", script], { on: m }) : python(["-c", script])).catch(() => null);
            try { into[key] = JSON.parse(r?.stdout || "{}"); } catch { into[key] = {}; }
          }
@@ -332,7 +334,7 @@ index d367078..f9a4d00 100644
              const agy = ai[m ?? ""]?.[t];
              // Antigravity: what its status line saved, if it's on, adds the context
              // (agy's files don't have it readably); the rest from agy-info.py wins.
-@@ -720,6 +785,19 @@ export default class Spaces extends View {
+@@ -720,6 +787,19 @@ export default class Spaces extends View {
              }
            } catch {}
          }
@@ -352,7 +354,7 @@ index d367078..f9a4d00 100644
          await this.syncHelpers();
          const ssh = await this.findSsh();
          // Claude Code's subagents, per agent: from its transcript's folder (subagents.sh).
-@@ -809,6 +887,13 @@ export default class Spaces extends View {
+@@ -809,6 +889,13 @@ export default class Spaces extends View {
            for (const k of Object.keys(this.lastWork)) if (!live.has(k)) delete this.lastWork[k];
            localStorage.setItem("agents.lastWork", JSON.stringify(this.lastWork));
          }
@@ -366,7 +368,7 @@ index d367078..f9a4d00 100644
          // Pi's model, thinking level and context: its footer, per terminal.
          const pi = {};
          for (const a of agents()) {
-@@ -879,7 +964,7 @@ export default class Spaces extends View {
+@@ -879,7 +966,7 @@ export default class Spaces extends View {
        } catch {}
        // The agents on a model this server holds, by the names the rows show.
        const users = agents().filter((a) => {
@@ -375,7 +377,7 @@ index d367078..f9a4d00 100644
          return raw && (this.models[raw.id] ?? this.models[raw.model])?.port === port;
        }).map((a) => agentTask(a, this.frame?.ps.find((p) => p.terminal === a.address)?.cwd) || appName(a) || a.address);
        openOverlay({ mod: "over9k-server-stop", kind: "dialog", width: 400, height: 170, props: { name, port, pid, stop, agents: users } });
-@@ -944,6 +1029,27 @@ export default class Spaces extends View {
+@@ -944,6 +1031,27 @@ export default class Spaces extends View {
          .child(chevron()));
    }
  
@@ -403,7 +405,7 @@ index d367078..f9a4d00 100644
    // An agent row's details and its subagents chip. `withChip` false: the row
    // shows the chip elsewhere (expanded, at its end).
    // What goes at the end of an agent row: its link chip when it also works on
-@@ -952,6 +1058,7 @@ export default class Spaces extends View {
+@@ -952,6 +1060,7 @@ export default class Spaces extends View {
    endChips(a, p, t) {
      const to = this.sshedTo(p.terminal, "self");
      const els = [
@@ -411,7 +413,7 @@ index d367078..f9a4d00 100644
        to && linkChip(t, `ssh-${p.terminal}`, { dir: "out", icon: a ? BOT : CPU, color: this.linkColor(p.terminal), to }),
        a && this.subCount(a) > 0 && this.subsChip(a, p, t),
      ].filter(Boolean);
-@@ -972,7 +1079,9 @@ export default class Spaces extends View {
+@@ -972,7 +1081,9 @@ export default class Spaces extends View {
        // space's colour, and the computer when it's another.
        this.tagWhere ? div().text_color(this.tagWhere.color ?? t.dim).child(this.tagWhere.folder) : null,
        this.tagWhere?.machine ? div().child(this.tagWhere.machine) : null,
@@ -422,7 +424,7 @@ index d367078..f9a4d00 100644
        o.effort && i.effort ? h_flex().items_center().child(i.effort === "medium" ? "med" : i.effort)
          .when(Boolean(i.ultracode), (el) => el.child(div().text_color(MARK.ansi5).child("*"))) : null,
        // Context always shows when on: 0% before the first reply.
-@@ -1061,7 +1170,7 @@ export default class Spaces extends View {
+@@ -1061,7 +1172,7 @@ export default class Spaces extends View {
        ...own.map((s) => ({ dir: trim(s.folder), key: s.id })),
        ...this.projects.map((d) => ({ dir: d, key: own.find((s) => trim(s.folder) === d)?.id ?? own.find((s) => inside(s.folder, d))?.id ?? `d:${d}` })),
      ];
@@ -431,7 +433,7 @@ index d367078..f9a4d00 100644
      this.wantTops = new Set();
      for (const p of ps) {
        const mine = p.terminal && spaceOfTab.get(p.tab);
-@@ -1084,8 +1193,20 @@ export default class Spaces extends View {
+@@ -1084,8 +1195,20 @@ export default class Spaces extends View {
            key = `d:${this.tops.get(cwd) ?? cwd}`;
          }
        }
@@ -454,7 +456,7 @@ index d367078..f9a4d00 100644
      }
      return groups;
    }
-@@ -1126,18 +1247,35 @@ export default class Spaces extends View {
+@@ -1126,18 +1249,35 @@ export default class Spaces extends View {
      const child = (term) => Boolean(live.get(term)?.parent && live.has(live.get(term).parent))
        // A subagent's or a process's live view (view()) too: its row is under the agent.
        || live.get(term)?.labels?.over9k === "view" || Object.values(this.viewers ?? {}).includes(term);
@@ -494,7 +496,7 @@ index d367078..f9a4d00 100644
        // Picked itself, or going with a picked space (its own) or folder row.
        const picked = this.sel.has(`p:${p.pane}`) || this.sel.has(`s:${space.id}`) || (key.startsWith("d:") && this.sel.has(key));
        // Expanded (over9k-options): an agent with info takes two lines, its name
-@@ -1148,6 +1286,8 @@ export default class Spaces extends View {
+@@ -1148,6 +1288,8 @@ export default class Spaces extends View {
        const row = lit(h_flex().id(`term-${p.terminal}`), this.hoverLink?.source === p.terminal && this.hoverLink).h(two ? 36 : 26).flex_none().pl(4 + indent).pr(8).gap(8).items_center().rounded(8)
          .when(space.active && focusedHere(p) && !picked, (el) => el.bg(t.hover))
          .when(picked, (el) => el.bg(t.accent + "38"))
@@ -503,7 +505,7 @@ index d367078..f9a4d00 100644
          .hover((s) => s.bg(t.hover))
          .on_hover((on, cx) => {
            if (on) this.hoverTerm = p.pane; else if (this.hoverTerm === p.pane) this.hoverTerm = null;
-@@ -1180,29 +1320,47 @@ export default class Spaces extends View {
+@@ -1180,29 +1322,47 @@ export default class Spaces extends View {
          // terminal's is always the terminal's (not whatever it runs now, like sleep's).
          .child(h_flex().flex_none().gap(4).items_center()
            .child(h_flex().w(16).flex_none().justify_center()
@@ -558,7 +560,7 @@ index d367078..f9a4d00 100644
    }
  
    // Double-click: rename it, as the pane menu's Rename does (over9k-rename: an
-@@ -1618,7 +1776,7 @@ export default class Spaces extends View {
+@@ -1618,7 +1778,7 @@ export default class Spaces extends View {
        const sshed = this.sshedTo(k.address);
        const c = (where || sshed) && this.linkColor(k.address);
        // An agent's details as on any agent row: model, context, time.
@@ -567,7 +569,7 @@ index d367078..f9a4d00 100644
        const raw = ka && (codex ? (codex.model ? codex : null) : isPi(ka) ? this.piInfo[ka.address] : this.info[ka.address]);
        const info = raw && this.withModel(raw, ka);
        // Herdr's start time when it gives one, else when first seen here.
-@@ -1654,7 +1812,7 @@ export default class Spaces extends View {
+@@ -1654,7 +1814,7 @@ export default class Spaces extends View {
          .child(agentIcon(a.program))
          .child(body(div().text_color(t.muted).child(x.desc || "Subagent"),
            [facts(now - x.at > 60 && "waiting", o.subModel && x.model && modelName(x.model), o.subEffort && effortName(x.effort),
@@ -576,7 +578,7 @@ index d367078..f9a4d00 100644
              sshed && linkChip(t, `sub-chip-${a.address}-${x.id}`, { dir: "out", icon: SUB, color: c, to: sshed })].filter(Boolean)));
      };
  
-@@ -1839,9 +1997,21 @@ export default class Spaces extends View {
+@@ -1839,9 +1999,21 @@ export default class Spaces extends View {
      openOverlay({ mod: "over9k-menu", kind: "popup", width: 240, height: 120, props: { tab: "selection", target: picked } });
    }
  
