@@ -361,7 +361,8 @@ export default function (pi: ExtensionAPI) {
 		"threads?": type({
 			title: type("string").describe("short and specific"),
 			purpose: type("string").describe("what it is for, one short line; tells you later whether to reuse it"),
-			brief: type("string").describe("outcome, constraints, how it knows it is done"),
+			"brief?": type("string").describe("outcome, constraints, how it knows it is done; needed unless it waits"),
+			"on?": type("string[]").describe("ids or titles of threads that have to deliver first; it is listed but not started"),
 			"folder?": type("string").describe("where to work; default the project folder"),
 			"model?": "string",
 		}).array(),
@@ -384,7 +385,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Project",
 		description: `Read and change the state of the project this session belongs to.
 - status: every thread and what it is for
-- start (coordinator only): start \`threads\`; returns at once, reports arrive on their own
+- start (coordinator only): start \`threads\`; returns at once, reports arrive on their own. One with \`on\` is only put on the list and starts when you message it
 - message (coordinator only): send \`text\` to \`thread\`, reopening it if needed; \`model\` moves it to another model
 - remember / forget: add one note to project memory, or drop the notes containing \`text\`
 - report (threads only): \`state\` + one-line \`text\` + optional \`link\`, before your final message
@@ -415,13 +416,26 @@ export default function (pi: ExtensionAPI) {
 					coordinatorOnly();
 					assertRunning(project);
 					if (!params.threads?.length) throw new Error("start needs threads.");
-					assertRoom(project, params.threads.length);
-					const requests = params.threads.map(item => ({
-						...item,
-						purpose: purposeLine(item.purpose),
-						model: item.model ? resolveModel(item.model, ctx) : undefined,
-					}));
-					const outcome = await runner.start(project, requests);
+					const requests = params.threads.map(({ brief = "", on = [], ...item }) => {
+						if (!brief.trim() && on.length === 0) throw new Error(`${item.title} needs a brief, or \`on\` if it has to wait.`);
+						const model = item.model ? resolveModel(item.model, ctx) : undefined;
+						return { ...item, brief, on, purpose: purposeLine(item.purpose), model };
+					});
+					const starting = requests.filter(item => item.on.length === 0);
+					assertRoom(project, starting.length);
+					const outcome = await runner.start(project, starting);
+					// After the others, which they may wait on.
+					for (const { brief, on, ...item } of requests) {
+						if (on.length === 0) continue;
+						try {
+							const planned = runner.plan(project, item, on);
+							outcome.push(
+								`On the list, not started: ${planned.id}, waits on ${planned.waitingOn?.join(", ")}.${brief ? " Its brief was not kept; write it when you start it." : ""}`,
+							);
+						} catch (error) {
+							outcome.push(`Not on the list: ${item.title}: ${error instanceof Error ? error.message : String(error)}`);
+						}
+					}
 					refresh(ctx);
 					return say(outcome.join("\n"));
 				}

@@ -40,6 +40,7 @@ A thread has not seen this conversation. Give it the outcome, the constraints an
 - The report is for you; \`review\` and \`blocked\` are only what the thread thinks. Decide what follows, for it and for every thread that waits on it.
 - A thread that stops needs nothing from you: its tab closes, it stays on the list, and op \`message\` brings it back with its whole history.
 - Another thread has to deliver first: op \`wait\` with \`thread\` and \`on\` (every thread whose report could change the picture). You are told when one of them reports. This conversation gets compacted, so never rely on remembering who waits for whom. If the news is not enough, save it again.
+- Work that can only begin after other work: put it on the list right away with op \`start\` and \`on\`, without a brief. It starts when you message it, and you write the brief then, from what was delivered. Keep requirements the user gave for it in a project file.
 - The user has to act (answer, decide, look at something): op \`ask\` with \`thread\` and \`text\`, what they have to do in one line, and ask them here too. Answer the thread yourself when you can. Then send their answer to the thread.
 
 ## The list of threads
@@ -75,6 +76,7 @@ export function threadLine(thread: Thread): string {
 	const model = thread.model ? ` (${modelLabel(thread.model)})` : "";
 	const about = [
 		thread.purpose ?? thread.title,
+		thread.state === "planned" ? "not started, op `message` with its brief starts it" : undefined,
 		thread.waitingOn?.length ? `waits on ${thread.waitingOn.join(", ")}` : undefined,
 		thread.needsUser && `the user has to: ${thread.needsUser}`,
 		thread.state === "failed" ? `failed: ${thread.summary}` : undefined,
