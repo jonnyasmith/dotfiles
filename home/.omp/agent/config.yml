@@ -1,28 +1,30 @@
-modelRoles: 
-  smol: anthropic/claude-opus-5:medium
-  slow: anthropic/claude-opus-5:medium
-  designer: anthropic/claude-opus-5:medium
-  tiny: anthropic/claude-haiku-4-5:high
-  advisor: openai-codex/gpt-5.6-sol:medium
-  task: anthropic/claude-opus-5:medium
-  REVIEWER: openai-codex/gpt-5.6-sol:medium
-  default: anthropic/claude-opus-5:medium
+modelRoles:
+  default: anthropic/claude-opus-5-6:medium
+  smol: anthropic/claude-opus-5-6:medium
+  slow: anthropic/claude-opus-5-6:medium
+  designer: anthropic/claude-opus-5-6:medium
+  tiny: anthropic/claude-sonnet-5-6:medium
+  advisor: anthropic/claude-opus-5-6:medium
+  task: anthropic/claude-opus-5-6:medium
+  REVIEWER: anthropic/claude-opus-5-6:medium
+  vision: anthropic/claude-opus-5-6:medium
+  plan: anthropic/claude-opus-5-6:medium
+  commit: anthropic/claude-opus-5-6:medium
 symbolPreset: nerd
-theme: 
+theme:
   dark: titanium
-setupVersion: 1
+setupVersion: 3
 defaultThinkingLevel: medium
-stt: 
+stt:
   enabled: true
   submitTrigger: say-submit
-  modelName: parakeet
-startup: 
+startup:
   checkUpdate: false
-tui: 
+tui:
   textSizing: true
-statusLine: 
+statusLine:
   preset: custom
-  leftSegments: 
+  leftSegments:
     - pi
     - model
     - mode
@@ -31,33 +33,34 @@ statusLine:
     - git
     - pr
     - status
-  rightSegments: 
+  rightSegments:
     - session_name
   separator: powerline-thin
-  showHookStatus: false
-  segmentOptions: 
-    model: 
+  segmentOptions:
+    model:
       showThinkingLevel: true
-    path: 
+    path:
       abbreviate: true
       maxLength: 40
       stripWorkPrefix: true
-    git: 
+    git:
       showBranch: true
       showStaged: true
       showUnstaged: true
       showUntracked: true
+  contextLine: "off"
+  showHookStatus: false
 hideThinkingBlock: true
-github: 
+github:
   enabled: true
-live: 
+live:
   voice: sol
-dev: 
+dev:
   autoqaConsent: granted
-task: 
+task:
   maxEffort: medium
   enableEffort: false
-  agentModelOverrides: 
+  agentModelOverrides:
     task: "@task"
     scout: "@smol"
     sonic: "@smol"
@@ -65,3 +68,13 @@ task:
     designer: "@designer"
     reviewer: "@slow"
     security-reviewer: "@default"
+composer:
+  shape: pi
+skills:
+  enableClaudeUser: false
+compaction:
+  thresholdTokens: 400000
+  modelThresholds:
+    openai-codex/gpt-6.3-astra: f271000
+update:
+  auto: true
