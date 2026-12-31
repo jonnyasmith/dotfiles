@@ -60,10 +60,33 @@ export class ThreadRunner {
 		);
 	}
 
-	/** Continues a thread, reopening its session when it has ended. */
+	/** Puts a thread on the list that starts with its first message. */
+	plan(project: Project, request: Omit<NewThread, "brief">, on: string[]): Thread {
+		const all = this.store.threads(project.slug);
+		const waitingOn = on.map(name => {
+			const found = all.find(item => item.id === name || item.title.toLowerCase() === name.trim().toLowerCase());
+			if (!found) throw new Error(`No thread "${name}".`);
+			return found.id;
+		});
+		const thread = this.#record(project, request, "planned");
+		thread.waitingOn = [...new Set(waitingOn)];
+		this.store.saveThread(project.slug, thread);
+		return thread;
+	}
+
+	/** Continues a thread, reopening its session when it has ended; starts a planned one. */
 	async message(project: Project, id: string, text: string, model?: string): Promise<void> {
 		let thread = this.#get(project, id);
 		if (model && model !== thread.model) thread = await this.setModel(project, id, model);
+		if (thread.session && !thread.cwd) {
+			try {
+				thread = { ...thread, cwd: await this.#workplace(project, id, thread.folder) };
+			} catch (error) {
+				const summary = `It could not start: ${error instanceof Error ? error.message : String(error)}`;
+				this.store.patchThread(project.slug, id, { state: "failed", summary });
+				throw error;
+			}
+		}
 		if (await this.#hc.isLive(thread.terminal)) {
 			await this.#hc.send(thread.terminal as string, `Message from the project coordinator:\n\n${text}`);
 			// A finished thread that is messaged is no longer finished with.
@@ -108,24 +131,29 @@ export class ThreadRunner {
 		return thread;
 	}
 
-	async #prepare(project: Project, request: NewThread): Promise<Thread> {
+	#record(project: Project, request: Omit<NewThread, "brief">, state: Thread["state"]): Thread {
 		const base = threadId(request.title);
 		let id = base;
 		for (let n = 2; this.store.thread(project.slug, id); n++) id = `${base}${n}`;
 		const now = Date.now();
-		const thread: Thread = {
+		return {
 			id,
 			title: request.title.trim(),
 			purpose: request.purpose,
-			state: "working",
+			state,
 			// Until the thread reports its own process, it lives or dies with this one.
 			pid: process.pid,
 			session: crypto.randomUUID(),
 			model: request.model ?? project.model ?? DEFAULT_MODEL,
-			cwd: await this.#workplace(project, id, request.folder),
+			folder: request.folder,
 			createdAt: now,
 			updatedAt: now,
 		};
+	}
+
+	async #prepare(project: Project, request: NewThread): Promise<Thread> {
+		const thread = this.#record(project, request, "working");
+		thread.cwd = await this.#workplace(project, thread.id, request.folder);
 		this.store.saveThread(project.slug, thread);
 		return thread;
 	}

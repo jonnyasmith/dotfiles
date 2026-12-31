@@ -40,7 +40,8 @@ export interface Project {
 }
 
 export type Reported = "review" | "blocked" | "waiting" | "done";
-export type ThreadState = "working" | "idle" | "failed" | "resolved" | Reported;
+/** "planned": on the list, never started. */
+export type ThreadState = "planned" | "working" | "idle" | "failed" | "resolved" | Reported;
 
 export interface Thread {
 	id: string;
@@ -71,7 +72,10 @@ export interface Thread {
 	session?: string;
 	/** Transcript the session starts from; cleared once it has. */
 	fork?: string;
+	/** Unset until it first starts, so that a worktree begins from the work it waited for. */
 	cwd?: string;
+	/** Where it was asked to work. */
+	folder?: string;
 	/** herdr-core terminal; it may have ended since. */
 	terminal?: string;
 	/** Process running the thread, to tell "working" from "died mid-run". */
