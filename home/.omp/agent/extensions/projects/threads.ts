@@ -83,6 +83,8 @@ export class ThreadRunner {
 	async resolve(project: Project, id: string): Promise<void> {
 		await this.close(this.#get(project, id));
 		const thread = this.store.patchThread(project.slug, id, { state: "resolved", reported: undefined });
+		this.store.clearWait(project.slug, id);
+		this.store.markNews(project.slug, [id]);
 		// Nobody needs to hear how a thread that is finished with ended.
 		const { delivered } = this.store.get(project.slug) ?? project;
 		this.store.update(project.slug, { delivered: { ...delivered, [id]: thread?.run ?? 0 } });

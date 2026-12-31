@@ -7,7 +7,7 @@ import {
 	getAgentDir,
 } from "@oh-my-pi/pi-coding-agent";
 import { DEFAULT_MODEL, MODELS, modelLabel, resolveModel, sameModel } from "./models";
-import { coordinatorPrompt, reportText, statusText, threadContext } from "./prompts";
+import { chaseText, coordinatorPrompt, reportNotes, reportText, reviewText, statusText, threadContext, waitText } from "./prompts";
 import { type Project, ProjectStore, type Thread } from "./store";
 import { ThreadRunner } from "./threads";
 
@@ -49,6 +49,7 @@ const SUBCOMMANDS: Record<string, string> = {
 	new: "Create a project here: /project new <name>",
 	open: "Open a project: /project open [name]",
 	threads: "Browse threads, resolve or reopen them",
+	waits: "Have the coordinator check its notes on what waits for what",
 	instructions: "Edit the brief every new thread starts with",
 	memory: "Edit the project memory index",
 	goal: "Set the one-line goal",
@@ -72,6 +73,8 @@ export default function (pi: ExtensionAPI) {
 	let thread: { slug: string; id: string } | undefined;
 	/** The thread's last run ended; its next real action starts new work. */
 	let runEnded = true;
+	/** The coordinator is in the middle of a turn. */
+	let busy = false;
 	let savedTools: string[] | undefined;
 	let widgetText: string | undefined;
 	/** Threads already announced as needing the user. */
@@ -130,11 +133,32 @@ export default function (pi: ExtensionAPI) {
 			);
 		if (finished.length === 0) return;
 		const runs = Object.fromEntries(finished.map(item => [item.id, item.run ?? 0]));
+		// Marked before the report counts as delivered: if this omp dies in between,
+		// the note is chased instead of forgotten.
+		const ids = finished.map(item => item.id);
+		store.markNews(project.slug, ids);
 		store.update(project.slug, { delivered: { ...project.delivered, ...runs } });
+		const waits = store.waits(project.slug);
+		const notes = reportNotes(
+			waits.filter(wait => ids.includes(wait.thread) || wait.on.some(id => ids.includes(id))),
+			finished.filter(item => item.state === "waiting" && !waits.some(wait => wait.thread === item.id)),
+		);
+		tell([...finished.map(reportText), notes].filter(part => part !== undefined).join("\n\n---\n\n"));
+	};
+
+	const tell = (content: string): void => {
 		pi.sendMessage(
-			{ customType: REPORT, content: finished.map(reportText).join("\n\n---\n\n"), display: true, attribution: "agent" },
+			{ customType: REPORT, content, display: true, attribution: "agent" },
 			{ triggerTurn: true, deliverAs: "aside" },
 		);
+	};
+
+	/** Brings back wait notes the coordinator did not settle. */
+	const chase = (project: Project): void => {
+		if (project.paused || busy) return;
+		if (store.takeUnseeded(project.slug)) return tell(reviewText(store, project));
+		const neglected = store.takeNeglected(project.slug);
+		if (neglected.length > 0) tell(chaseText(neglected));
 	};
 
 	const refresh = (ctx: ExtensionContext): void => {
@@ -142,11 +166,13 @@ export default function (pi: ExtensionAPI) {
 		const project = store.get(coordinating);
 		if (!project) return;
 		deliver(project);
+		chase(project);
 		const { theme } = ctx.ui;
 		const groups = store.grouped(project.slug);
 		const waiting = groups.get("Waiting on you") ?? [];
 		const review = groups.get("Ready for review") ?? [];
 		const working = groups.get("Working") ?? [];
+		const held = groups.get("Waiting on a thread") ?? [];
 
 		for (const item of waiting) {
 			if (!announced.has(item.id)) ctx.ui.notify(`${item.title} needs you: ${item.summary ?? item.state}`, "warning");
@@ -158,6 +184,7 @@ export default function (pi: ExtensionAPI) {
 			waiting.length > 0 ? theme.fg("warning", `${waiting.length} waiting on you`) : undefined,
 			review.length > 0 ? theme.fg("accent", `${review.length} ready for review`) : undefined,
 			working.length > 0 ? theme.fg("dim", `${working.length} working`) : undefined,
+			held.length > 0 ? theme.fg("dim", `${held.length} waiting on a thread`) : undefined,
 		].filter(part => part !== undefined);
 		const rows = [
 			...waiting.map(item => ({ item, mark: theme.fg("warning", "!") })),
@@ -187,6 +214,7 @@ export default function (pi: ExtensionAPI) {
 		if (toolName !== "write") return undefined;
 		const target = String(input.path ?? "");
 		if (/^local:/i.test(target)) return undefined;
+		if (path.resolve(cwd, target) === store.waitsFile(slug)) return "Wait notes are kept with project op wait and op clear.";
 		const relative = path.relative(store.dir(slug), path.resolve(cwd, target));
 		if (relative && !relative.startsWith("..") && !path.isAbsolute(relative)) return undefined;
 		return "The project coordinator writes only project files. Start a thread for anything else.";
@@ -256,6 +284,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_start", (_event, ctx) => {
+		if (ctx.agent.kind === "main") busy = true;
 		if (ctx.agent.kind !== "main" || !thread) return;
 		const record = store.thread(thread.slug, thread.id);
 		if (!record) return;
@@ -286,6 +315,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_end", (event, ctx) => {
+		if (ctx.agent.kind === "main" && !event.willContinue) busy = false;
 		if (ctx.agent.kind !== "main" || !thread || event.willContinue) return;
 		runEnded = true;
 		const last = event.messages.findLast(message => message.role === "assistant");
@@ -310,15 +340,18 @@ export default function (pi: ExtensionAPI) {
 	// -----------------------------------------------------------------------
 
 	const parameters = type({
-		op: "'status' | 'start' | 'message' | 'remember' | 'forget' | 'report' | 'resolve' | 'reopen' | 'update'",
+		op: "'status' | 'start' | 'message' | 'remember' | 'forget' | 'report' | 'wait' | 'clear' | 'resolve' | 'reopen' | 'update'",
 		"threads?": type({
 			title: type("string").describe("short and specific"),
 			brief: type("string").describe("outcome, constraints, how it knows it is done"),
 			"folder?": type("string").describe("where to work; default the project folder"),
 			"model?": "string",
 		}).array(),
-		"text?": type("string").describe("message, note, note to forget, or report summary"),
-		"state?": "'review' | 'blocked' | 'done'",
+		"text?": type("string").describe("message, note, note to forget, wait note, or report summary"),
+		"state?": type("'review' | 'blocked' | 'waiting' | 'done'").describe(
+			"review: something to look at; blocked: only the user can help; waiting: another thread has to deliver first, say which and what; done: nothing left",
+		),
+		"on?": type("string[]").describe("thread ids a wait note depends on"),
 		"link?": type("string").describe("pull request URL, branch or file to look at"),
 		"thread?": type("string").describe("thread id"),
 		"model?": type("string").describe("opus, astra, neon or any omp model, optionally with :effort"),
@@ -337,6 +370,8 @@ export default function (pi: ExtensionAPI) {
 - remember / forget: add one note to project memory, or drop the notes containing \`text\`
 - report (threads only): \`state\` + one-line \`text\` + optional \`link\`, before your final message
 - resolve / reopen (coordinator only): \`thread\` is done with, or not after all
+- wait (coordinator only): save the note on what \`thread\` waits for: \`on\` and \`text\`; replaces its earlier note
+- clear (coordinator only): drop the wait note of \`thread\`
 - update (coordinator only): change \`goal\`, \`instructions\` (replaces them all), \`model\` for new threads or \`maxThreads\` (0 = no limit)`,
 		parameters,
 		defaultInactive: true,
@@ -377,7 +412,9 @@ export default function (pi: ExtensionAPI) {
 					const model = params.model ? resolveModel(params.model, ctx) : undefined;
 					await runner.message(project, params.thread, params.text, model);
 					refresh(ctx);
-					return say("Sent. Its report arrives on its own.");
+					const note = store.waits(slug).find(item => item.thread === params.thread);
+					const reminder = note ? `\nIts wait note, to save again or clear if this changes it:\n${waitText(note)}` : "";
+					return say(`Sent. Its report arrives on its own.${reminder}`);
 				}
 				case "remember":
 					store.remember(slug, params.text ?? "");
@@ -398,6 +435,29 @@ export default function (pi: ExtensionAPI) {
 					runEnded = false;
 					return say("Reported. Finish with your final message.");
 				}
+				case "wait": {
+					coordinatorOnly();
+					const { thread: waiting, on = [], text } = params;
+					if (!waiting || !text?.trim() || on.length === 0) throw new Error("wait needs thread, on and text.");
+					const ids = store.threads(slug).map(item => item.id);
+					const unknown = on.filter(id => !ids.includes(id));
+					if (unknown.length > 0) throw new Error(`No thread ${unknown.join(", ")}. Threads: ${ids.join(", ")}`);
+					if (on.includes(waiting)) throw new Error("A thread cannot wait on itself.");
+					store.setWait(slug, waiting, on, text);
+					const circle = store.waits(slug).filter(item => on.includes(item.thread) && item.on.includes(waiting));
+					return say(
+						[
+							"Saved. It comes back with the next report from those threads.",
+							ids.includes(waiting) ? undefined : `There is no thread "${waiting}" yet, so this is for work you have still to start.`,
+							circle.length > 0 ? `They wait on each other: ${circle.map(item => item.thread).join(", ")}. One has to go first.` : undefined,
+						]
+							.filter(Boolean)
+							.join("\n"),
+					);
+				}
+				case "clear":
+					coordinatorOnly();
+					return say(store.clearWait(slug, params.thread ?? "") ? "Cleared." : `No wait note for "${params.thread ?? ""}".`);
 				case "resolve":
 					coordinatorOnly();
 					await runner.resolve(project, params.thread ?? "");
@@ -524,6 +584,8 @@ export default function (pi: ExtensionAPI) {
 		switch (command) {
 			case "threads":
 				return browse(slug, ctx);
+			case "waits":
+				return tell(reviewText(store, project));
 			case "instructions": {
 				const text = await ctx.ui.editor("Project instructions (new threads start with these)", store.instructions(slug));
 				if (text !== undefined) store.setInstructions(slug, text);

@@ -221,7 +221,7 @@ index 0000000..d64af29
 +
 +main()
 diff --git a/over9k/main.js b/over9k/main.js
-index d367078..a02f0fe 100644
+index d367078..2f84fc5 100644
 --- a/over9k/main.js
 +++ b/over9k/main.js
 @@ -152,6 +152,20 @@ const SSH_PROCS = `for p in $(pgrep -x 'ssh|mosh|mosh-client|tailscale|et'); do
@@ -349,7 +349,7 @@ index d367078..a02f0fe 100644
          return raw && (this.models[raw.id] ?? this.models[raw.model])?.port === port;
        }).map((a) => agentTask(a, this.frame?.ps.find((p) => p.terminal === a.address)?.cwd) || appName(a) || a.address);
        openOverlay({ mod: "over9k-server-stop", kind: "dialog", width: 400, height: 170, props: { name, port, pid, stop, agents: users } });
-@@ -944,14 +1003,45 @@ export default class Spaces extends View {
+@@ -944,14 +1003,46 @@ export default class Spaces extends View {
          .child(chevron()));
    }
  
@@ -374,10 +374,11 @@ index d367078..a02f0fe 100644
 +        .child(svg(`mods/workspace-chrome/chevron-${this.threadsFolded.has(key) ? "right" : "down"}.svg`).size(8)));
 +  }
 +
-+  // What a thread wants of you, once it has stopped working: review, blocked, failed.
++  // What a thread wants, once it has stopped working: review, blocked, failed (you), or
++  // waiting (another thread).
 +  threadNote(a, t) {
 +    const state = a && a.status !== "working" ? this.threadState[a.address] : null;
-+    return ["review", "blocked", "failed"].includes(state) ? div().flex_none().text_size(11).line_height("13px").text_color(state === "review" ? t.ansi4 : t.ansi1).child(state) : null;
++    return ["review", "blocked", "waiting", "failed"].includes(state) ? div().flex_none().text_size(11).line_height("13px").text_color(state === "review" ? t.ansi4 : state === "waiting" ? t.dim : t.ansi1).child(state) : null;
 +  }
 +
    // An agent row's details and its subagents chip. `withChip` false: the row
@@ -395,7 +396,7 @@ index d367078..a02f0fe 100644
        to && linkChip(t, `ssh-${p.terminal}`, { dir: "out", icon: a ? BOT : CPU, color: this.linkColor(p.terminal), to }),
        a && this.subCount(a) > 0 && this.subsChip(a, p, t),
      ].filter(Boolean);
-@@ -972,7 +1062,9 @@ export default class Spaces extends View {
+@@ -972,7 +1063,9 @@ export default class Spaces extends View {
        // space's colour, and the computer when it's another.
        this.tagWhere ? div().text_color(this.tagWhere.color ?? t.dim).child(this.tagWhere.folder) : null,
        this.tagWhere?.machine ? div().child(this.tagWhere.machine) : null,
@@ -406,7 +407,7 @@ index d367078..a02f0fe 100644
        o.effort && i.effort ? h_flex().items_center().child(i.effort === "medium" ? "med" : i.effort)
          .when(Boolean(i.ultracode), (el) => el.child(div().text_color(MARK.ansi5).child("*"))) : null,
        // Context always shows when on: 0% before the first reply.
-@@ -1061,7 +1153,7 @@ export default class Spaces extends View {
+@@ -1061,7 +1154,7 @@ export default class Spaces extends View {
        ...own.map((s) => ({ dir: trim(s.folder), key: s.id })),
        ...this.projects.map((d) => ({ dir: d, key: own.find((s) => trim(s.folder) === d)?.id ?? own.find((s) => inside(s.folder, d))?.id ?? `d:${d}` })),
      ];
@@ -415,7 +416,7 @@ index d367078..a02f0fe 100644
      this.wantTops = new Set();
      for (const p of ps) {
        const mine = p.terminal && spaceOfTab.get(p.tab);
-@@ -1084,8 +1176,20 @@ export default class Spaces extends View {
+@@ -1084,8 +1177,20 @@ export default class Spaces extends View {
            key = `d:${this.tops.get(cwd) ?? cwd}`;
          }
        }
@@ -438,7 +439,7 @@ index d367078..a02f0fe 100644
      }
      return groups;
    }
-@@ -1126,18 +1230,34 @@ export default class Spaces extends View {
+@@ -1126,18 +1231,34 @@ export default class Spaces extends View {
      const child = (term) => Boolean(live.get(term)?.parent && live.has(live.get(term).parent))
        // A subagent's or a process's live view (view()) too: its row is under the agent.
        || live.get(term)?.labels?.over9k === "view" || Object.values(this.viewers ?? {}).includes(term);
@@ -476,7 +477,7 @@ index d367078..a02f0fe 100644
        // Picked itself, or going with a picked space (its own) or folder row.
        const picked = this.sel.has(`p:${p.pane}`) || this.sel.has(`s:${space.id}`) || (key.startsWith("d:") && this.sel.has(key));
        // Expanded (over9k-options): an agent with info takes two lines, its name
-@@ -1180,29 +1300,47 @@ export default class Spaces extends View {
+@@ -1180,29 +1301,47 @@ export default class Spaces extends View {
          // terminal's is always the terminal's (not whatever it runs now, like sleep's).
          .child(h_flex().flex_none().gap(4).items_center()
            .child(h_flex().w(16).flex_none().justify_center()
@@ -531,7 +532,7 @@ index d367078..a02f0fe 100644
    }
  
    // Double-click: rename it, as the pane menu's Rename does (over9k-rename: an
-@@ -1618,7 +1756,7 @@ export default class Spaces extends View {
+@@ -1618,7 +1757,7 @@ export default class Spaces extends View {
        const sshed = this.sshedTo(k.address);
        const c = (where || sshed) && this.linkColor(k.address);
        // An agent's details as on any agent row: model, context, time.
@@ -540,7 +541,7 @@ index d367078..a02f0fe 100644
        const raw = ka && (codex ? (codex.model ? codex : null) : isPi(ka) ? this.piInfo[ka.address] : this.info[ka.address]);
        const info = raw && this.withModel(raw, ka);
        // Herdr's start time when it gives one, else when first seen here.
-@@ -1654,7 +1792,7 @@ export default class Spaces extends View {
+@@ -1654,7 +1793,7 @@ export default class Spaces extends View {
          .child(agentIcon(a.program))
          .child(body(div().text_color(t.muted).child(x.desc || "Subagent"),
            [facts(now - x.at > 60 && "waiting", o.subModel && x.model && modelName(x.model), o.subEffort && effortName(x.effort),
