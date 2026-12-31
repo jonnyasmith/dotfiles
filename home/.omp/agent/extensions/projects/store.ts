@@ -5,13 +5,15 @@ import * as path from "node:path";
 // every write is an atomic rename. Threads never write project.json.
 //   <root>/<slug>/project.json
 //   <root>/<slug>/INSTRUCTIONS.md     standing brief, sent to every new thread
-//   <root>/<slug>/memory/MEMORY.md    index every thread starts with
+//   <root>/<slug>/memory/MEMORY.md    notes every thread starts with; only the coordinator writes it
 //   <root>/<slug>/files/              deliverables that belong to no repository
 //   <root>/<slug>/worktrees/<id>/     one checkout per thread and repository
 //   <root>/<slug>/threads/<id>.json
 
 export const INSTRUCTIONS_MAX = 16_000;
-const MEMORY_INJECT_MAX = 12_000;
+/** The whole of memory, as every new thread gets it. */
+export const MEMORY_MAX = 12_000;
+const NOTE_MAX = 300;
 const STALE_MS = 12 * 60 * 60 * 1000;
 /** Longest purpose: enough to tell whether a thread can take new work, not a brief. */
 const PURPOSE_MAX = 200;
@@ -233,16 +235,34 @@ export class ProjectStore {
 	/** The index as injected: capped, and saying so when it was cut. */
 	memory(slug: string): string {
 		const text = readText(this.memoryFile(slug)).trim();
-		if (text.length <= MEMORY_INJECT_MAX) return text;
-		return `${text.slice(0, MEMORY_INJECT_MAX)}\n[cut: read ${this.memoryFile(slug)} for the rest]`;
+		if (text.length <= MEMORY_MAX) return text;
+		return `${text.slice(0, MEMORY_MAX)}\n[cut: read ${this.memoryFile(slug)} for the rest]`;
 	}
 
-	/** One line per note. O_APPEND keeps notes from concurrent threads whole. */
+	/** One line per note. A full memory takes no more, so that nothing is cut unseen. */
 	remember(slug: string, note: string): void {
 		const line = note.replace(/\s+/g, " ").trim();
 		if (!line) throw new Error("Nothing to remember.");
+		if (line.length > NOTE_MAX) {
+			throw new Error(`The note is ${line.length} characters; the limit is ${NOTE_MAX}. Keep the fact, and put details in a project file.`);
+		}
+		const size = readText(this.memoryFile(slug)).trim().length + line.length + 3;
+		if (size > MEMORY_MAX) {
+			throw new Error(
+				`Memory is full: with this note ${size} of ${MEMORY_MAX} characters. Is it worth more than what is there? Then drop notes that matter less (op \`forget\`), or merge some, and try again.`,
+			);
+		}
 		fs.mkdirSync(this.memoryDir(slug), { recursive: true });
 		fs.appendFileSync(this.memoryFile(slug), `- ${line}\n`);
+	}
+
+	/** Once, for a memory from before it had a limit: keeps a full copy and returns its path. */
+	takeOversized(slug: string): string | undefined {
+		const text = readText(this.memoryFile(slug));
+		const copy = path.join(this.memoryDir(slug), "MEMORY.full.md");
+		if (text.trim().length <= MEMORY_MAX || fs.existsSync(copy)) return undefined;
+		writeAtomic(copy, text);
+		return copy;
 	}
 
 	/** Drops the lines containing `text`; returns them. */

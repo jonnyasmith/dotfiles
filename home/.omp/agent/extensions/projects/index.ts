@@ -7,8 +7,8 @@ import {
 	getAgentDir,
 } from "@oh-my-pi/pi-coding-agent";
 import { DEFAULT_MODEL, MODELS, modelLabel, resolveModel, sameModel } from "./models";
-import { checkText, coordinatorPrompt, decideText, reportText, statusText, threadContext, threadLine, undecidedText } from "./prompts";
-import { type Project, ProjectStore, purposeLine } from "./store";
+import { checkText, coordinatorPrompt, decideText, memoryText, reportText, statusText, threadContext, threadLine, undecidedText } from "./prompts";
+import { MEMORY_MAX, type Project, ProjectStore, purposeLine } from "./store";
 import { ThreadRunner } from "./threads";
 
 // Claude-style Projects: one long-lived coordinator conversation that starts
@@ -53,7 +53,7 @@ const SUBCOMMANDS: Record<string, string> = {
 	threads: "Every thread, open or not: message one, change its model, take it off the list",
 	check: "Have the coordinator go through the list of threads and make it true",
 	instructions: "Edit the brief every new thread starts with",
-	memory: "Edit the project memory index",
+	memory: "Edit the project memory",
 	goal: "Set the one-line goal",
 	folder: "Give threads another folder: /project folder <path>",
 	model: "Model new threads run on: /project model <opus|astra|neon|any>[:effort]",
@@ -81,6 +81,8 @@ export default function (pi: ExtensionAPI) {
 	/** When the coordinator was last told something; it decides in the turn after that. */
 	let toldAt = 0;
 	const closing = new Set<string>();
+	/** Memory as the coordinator's prompt has it; read again when the cache is lost anyway. */
+	let promptMemory: string | undefined;
 	let savedTools: string[] | undefined;
 	let widgetText: string | undefined;
 	/** Threads already announced as needing the user. */
@@ -115,6 +117,7 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		coordinating = project.slug;
+		promptMemory = undefined;
 		await runner.markCoordinator(project.slug);
 		announced = new Set(store.grouped(project.slug).get("Needs you")?.map(item => item.id));
 		const session = ctx.sessionManager.getSessionFile();
@@ -162,6 +165,8 @@ export default function (pi: ExtensionAPI) {
 		if (project.paused || busy || toldAt > turnEnd || Date.now() - turnEnd < IDLE_MS) return;
 		const notes = store.takeUntracked(project.slug);
 		if (notes !== undefined) return tell(checkText(store, project, notes));
+		const copy = store.takeOversized(project.slug);
+		if (copy) return tell(memoryText(store, project, copy));
 		const undecided = store.takeUndecided(project.slug, turnEnd);
 		if (undecided.length > 0) return tell(undecidedText(undecided));
 		for (const item of store.finished(project.slug)) {
@@ -224,6 +229,10 @@ export default function (pi: ExtensionAPI) {
 		if (toolName !== "write") return undefined;
 		const target = String(input.path ?? "");
 		if (/^local:/i.test(target)) return undefined;
+		const size = String(input.content ?? "").trim().length;
+		if (path.resolve(cwd, target) === store.memoryFile(slug) && size > MEMORY_MAX) {
+			return `Memory takes ${MEMORY_MAX} characters; this is ${size}. Leave more out.`;
+		}
 		const relative = path.relative(store.dir(slug), path.resolve(cwd, target));
 		if (relative && !relative.startsWith("..") && !path.isAbsolute(relative)) return undefined;
 		return "The project coordinator writes only project files. Start a thread for anything else.";
@@ -265,13 +274,18 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", async () => {
 		if (coordinating !== undefined) await runner.markCoordinator(undefined);
 	});
+	pi.on("session_compact", () => {
+		promptMemory = undefined;
+	});
 	pi.on("session_switch", rebind);
 	pi.on("session_branch", rebind);
 
 	pi.on("before_agent_start", (event, ctx) => {
 		if (coordinating !== undefined) {
 			const project = store.get(coordinating);
-			return project ? { systemPrompt: [...event.systemPrompt, coordinatorPrompt(store, project)] } : undefined;
+			if (!project) return undefined;
+			promptMemory ??= store.memory(project.slug);
+			return { systemPrompt: [...event.systemPrompt, coordinatorPrompt(store, project, promptMemory)] };
 		}
 		if (!thread) return;
 		// The coordinator's words come with one of these; anything else the user typed.
@@ -387,7 +401,7 @@ export default function (pi: ExtensionAPI) {
 - status: every thread and what it is for
 - start (coordinator only): start \`threads\`; returns at once, reports arrive on their own. One with \`on\` is only put on the list and starts when you message it
 - message (coordinator only): send \`text\` to \`thread\`, reopening it if needed; \`model\` moves it to another model
-- remember / forget: add one note to project memory, or drop the notes containing \`text\`
+- remember / forget (coordinator only): add one short note to project memory, or drop the notes containing \`text\`
 - report (threads only): \`state\` + one-line \`text\` + optional \`link\`, before your final message
 - resolve (coordinator only): stop \`thread\` and take it off the list
 - wait (coordinator only): \`thread\` goes on when the threads in \`on\` have delivered
@@ -451,9 +465,13 @@ export default function (pi: ExtensionAPI) {
 					return say("Sent. Its report arrives on its own.");
 				}
 				case "remember":
+					if (coordinating === undefined) {
+						throw new Error("The coordinator alone writes project memory. If threads on other jobs need this, say so in your final message.");
+					}
 					store.remember(slug, params.text ?? "");
 					return say("Remembered.");
 				case "forget": {
+					coordinatorOnly();
 					const removed = store.forget(slug, params.text ?? "");
 					return say(removed.length > 0 ? `Forgot:\n${removed.join("\n")}` : "No note contains that text.");
 				}
@@ -644,9 +662,10 @@ export default function (pi: ExtensionAPI) {
 				const before = fs.readFileSync(file, "utf8");
 				const text = await ctx.ui.editor("Project memory", before);
 				if (text === undefined || text === before) return;
-				// Threads append while the editor is open; keep what they added.
+				// The coordinator may add notes while the editor is open; keep them.
 				const added = fs.readFileSync(file, "utf8").slice(before.length);
 				fs.writeFileSync(file, `${text.trimEnd()}\n${added}`);
+				promptMemory = undefined;
 				return;
 			}
 			case "goal": {
