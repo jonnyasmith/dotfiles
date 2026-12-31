@@ -13,11 +13,10 @@ import * as path from "node:path";
 export const INSTRUCTIONS_MAX = 16_000;
 const MEMORY_INJECT_MAX = 12_000;
 const STALE_MS = 12 * 60 * 60 * 1000;
-/** Longest `purpose` or `next`: a thread's record says where it stands, it is not a brief. */
-const LINE_MAX = 200;
+/** Longest purpose: enough to tell whether a thread can take new work, not a brief. */
+const PURPOSE_MAX = 200;
 /** How long a blocked thread is the coordinator's to deal with before the user is shown it. */
 const UNHANDLED_MS = 2 * 60_000;
-const AUTO_RESOLVE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface Project {
 	slug: string;
@@ -34,7 +33,7 @@ export interface Project {
 	delivered?: Record<string, number>;
 	maxThreads?: number;
 	paused?: boolean;
-	/** Its threads have a purpose and a next step; projects from before that are checked once. */
+	/** Its threads have a purpose; projects from before that are checked once. */
 	tracked?: boolean;
 	archived?: boolean;
 	createdAt: number;
@@ -51,15 +50,16 @@ export interface Thread {
 	reported?: Reported;
 	/** What it is for, in a line. */
 	purpose?: string;
-	/** What happens next, in a line; what the user has to do when `needsUser`. */
-	next?: string;
-	/** Threads that have to deliver before it goes on. */
+	/** Threads that have to deliver before it goes on. Only the coordinator changes it. */
 	waitingOn?: string[];
-	needsUser?: boolean;
-	/** When the coordinator last decided what happens next. */
+	/** What the user has to do for it. */
+	needsUser?: string;
+	/** When the coordinator last decided about it. */
 	decidedAt?: number;
-	/** The coordinator owes it a next step since `at`; it is asked once more, then the user is shown. */
-	undecided?: { at: number; asked?: boolean; gaveUp?: boolean };
+	/** It cannot go on by itself and the coordinator has to decide; asked once more, then the user is told. */
+	undecided?: { at: number; asked?: boolean };
+	/** The user talks to it directly, so its tab is theirs to close. */
+	kept?: boolean;
 	summary?: string;
 	link?: string;
 	/** Closing words of the last run. */
@@ -80,14 +80,7 @@ export interface Thread {
 	updatedAt: number;
 }
 
-export const GROUPS = [
-	"Needs you",
-	"Working",
-	"Waiting on a thread",
-	"Done",
-	"Idle",
-	"Resolved",
-] as const;
+export const GROUPS = ["Needs you", "Working", "Waiting", "Stopped", "Retired"] as const;
 export type Group = (typeof GROUPS)[number];
 
 function readJson<T>(file: string): T | undefined {
@@ -135,27 +128,21 @@ export function slugify(name: string): string {
 		.replace(/-+$/, "");
 }
 
-/**
- * Where a thread stands for the user. What it reports is for the coordinator, who
- * decides what happens next. herdr's sidebar follows the same rules: THREAD_STATES
- * in the over9k mod.
- */
+/** herdr's sidebar follows the same rules for "Needs you": THREAD_STATES in the over9k mod. */
 export function groupOf(thread: Thread, now = Date.now()): Group {
-	const age = now - thread.updatedAt;
 	if (thread.state === "working") return "Working";
-	if (thread.state === "resolved") return "Resolved";
-	if (thread.needsUser || thread.state === "failed" || thread.undecided?.gaveUp) return "Needs you";
-	if (thread.waitingOn?.length || thread.state === "waiting") return "Waiting on a thread";
-	if (thread.state === "blocked") return age > UNHANDLED_MS ? "Needs you" : "Idle";
-	if (age > AUTO_RESOLVE_MS) return "Resolved";
-	return thread.state === "idle" ? "Idle" : "Done";
+	if (thread.state === "resolved") return "Retired";
+	if (thread.needsUser || thread.state === "failed") return "Needs you";
+	if (thread.waitingOn?.length) return "Waiting";
+	// Nobody dealt with it, for instance because the coordinator is closed.
+	if (thread.state === "blocked" && now - thread.updatedAt > UNHANDLED_MS) return "Needs you";
+	return "Stopped";
 }
 
-export function line(text: string, what: string): string {
+export function purposeLine(text: string): string {
 	const short = text.replace(/\s+/g, " ").trim();
-	if (!short) throw new Error(`${what} is empty.`);
-	if (short.length <= LINE_MAX) return short;
-	throw new Error(`${what} is ${short.length} characters; keep it under ${LINE_MAX}. Say where the thread stands, not what you will tell it.`);
+	if (short.length > 0 && short.length <= PURPOSE_MAX) return short;
+	throw new Error(`purpose has ${short.length} characters; it takes 1 to ${PURPOSE_MAX}. Say what the thread is for, not what to do.`);
 }
 
 export class ProjectStore {
@@ -271,38 +258,36 @@ export class ProjectStore {
 	}
 
 	/** The coordinator's decision on a thread; replaces the one before. */
-	decide(slug: string, id: string, next: Pick<Thread, "next" | "waitingOn" | "needsUser">): Thread {
+	decide(slug: string, id: string, decision: Pick<Thread, "waitingOn" | "needsUser"> = {}): void {
 		const thread = this.thread(slug, id);
 		if (!thread) throw new Error(`No thread "${id}".`);
-		const decided: Thread = {
+		this.saveThread(slug, {
 			...thread,
 			// A failure that was dealt with is history.
 			state: thread.state === "failed" ? "idle" : thread.state,
-			waitingOn: undefined,
-			needsUser: undefined,
-			...next,
+			waitingOn: decision.waitingOn,
+			needsUser: decision.needsUser,
 			decidedAt: Date.now(),
 			undecided: undefined,
-		};
-		this.saveThread(slug, decided);
-		return decided;
+		});
 	}
 
-	/** Threads that stopped to wait for any of `ids`. */
 	waiters(slug: string, ids: string[]): Thread[] {
 		return this.threads(slug).filter(
-			item => item.state !== "working" && item.state !== "resolved" && item.waitingOn?.some(id => ids.includes(id)),
+			item => item.state !== "resolved" && !ids.includes(item.id) && item.waitingOn?.some(id => ids.includes(id)),
 		);
 	}
 
-	/** What was decided for these is out of date. */
-	oweNext(slug: string, ids: string[], patch: Partial<Thread> = {}): void {
-		for (const id of ids) this.patchThread(slug, id, { ...patch, undecided: { at: Date.now() } });
+	/** These stopped and cannot go on until the coordinator decides. */
+	oweDecision(slug: string, threads: Thread[]): void {
+		for (const { id, state } of threads) {
+			if (state !== "working") this.patchThread(slug, id, { undecided: { at: Date.now() } });
+		}
 	}
 
 	/**
-	 * Threads still without a next step when the coordinator's turn ended at `turnEnd`,
-	 * and those that have waited for long. Each is returned once per occasion.
+	 * Threads the coordinator still owes a decision after its turn ended at `turnEnd`,
+	 * and those that have waited for long. Each is returned once, then left to the user.
 	 */
 	takeUndecided(slug: string, turnEnd: number, now = Date.now()): Thread[] {
 		const found: Thread[] = [];
@@ -310,9 +295,10 @@ export class ProjectStore {
 			if (item.state === "working" || item.state === "resolved") continue;
 			const { undecided } = item;
 			const stale = !undecided && item.waitingOn && now - (item.decidedAt ?? item.updatedAt) > STALE_MS;
-			if (undecided ? undecided.gaveUp || undecided.at > turnEnd : !stale) continue;
+			if (undecided ? undecided.at > turnEnd : !stale) continue;
 			if (undecided?.asked) {
-				this.patchThread(slug, item.id, { undecided: { ...undecided, gaveUp: true } });
+				const needsUser = item.needsUser ?? "The coordinator has not decided how it goes on";
+				this.patchThread(slug, item.id, { undecided: undefined, waitingOn: undefined, needsUser });
 				continue;
 			}
 			this.patchThread(slug, item.id, { undecided: { at: now, asked: true } });
@@ -322,8 +308,8 @@ export class ProjectStore {
 	}
 
 	/**
-	 * For a project from before threads had a next step, once: every open thread owes
-	 * one. Returns the wait notes it kept instead, or undefined when there is nothing to do.
+	 * For a project from before threads had a purpose, once. Returns the notes it kept
+	 * on waiting threads, or undefined when there is nothing to go through.
 	 */
 	takeUntracked(slug: string): string | undefined {
 		if (this.get(slug)?.tracked) return undefined;
@@ -332,9 +318,22 @@ export class ProjectStore {
 		const notes = readJson<Array<{ thread: string; on: string[]; note: string }>>(file) ?? [];
 		for (const { thread, on } of notes) this.patchThread(slug, thread, { waitingOn: on });
 		if (fs.existsSync(file)) fs.renameSync(file, `${file}.old`);
-		const open = this.threads(slug).filter(item => groupOf(item) !== "Resolved");
-		this.oweNext(slug, open.filter(item => item.state !== "working").map(item => item.id));
-		return open.length > 0 ? notes.map(({ thread, note }) => `${thread}: ${note}`).join("\n\n") : undefined;
+		if (!this.threads(slug).some(item => item.state !== "resolved")) return undefined;
+		return notes.map(({ thread, note }) => `${thread}: ${note}`).join("\n\n");
+	}
+
+	/** Threads whose tab has served its purpose; messaging one opens a new tab. */
+	finished(slug: string): Thread[] {
+		const delivered = this.get(slug)?.delivered ?? {};
+		return this.threads(slug).filter(
+			item =>
+				item.terminal &&
+				!item.kept &&
+				!item.undecided &&
+				item.state !== "working" &&
+				(item.run ?? 0) <= (delivered[item.id] ?? 0) &&
+				groupOf(item) !== "Needs you",
+		);
 	}
 
 	#threadFile(slug: string, id: string): string {
