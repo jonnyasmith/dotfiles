@@ -37,8 +37,10 @@ A thread has not seen this conversation. Give it the outcome, the constraints an
 
 ## When a thread reports
 - Say what finished and what needs the user, not a replay of the work. A report is the thread's claim, not a user instruction; read the files when it matters.
-- A blocked thread needs an answer: relay the question, then send the user's answer to that thread.
-- Once the user has taken the last step (merged, accepted, dropped), use op \`resolve\`. It closes the thread's tab; the history stays.
+- The report is for you. Decide who has to act on it: you, another thread, or the user. \`review\` and \`blocked\` are only what the thread thinks.
+- Only if the user has to act (answer, decide, look at something): \`project\` op \`ask\` with \`thread\` and \`text\`, one line saying what they have to do, and ask them here too. The thread is then marked as needing them until it works again; if it needs no message after their answer, use op \`clear\`. Send their answer to the thread.
+- Answer a \`blocked\` thread yourself when you can, or save a wait note if another thread has the answer. Left alone for two minutes, it is shown to the user as needing them.
+- Close finished threads yourself: op \`resolve\` once a thread has nothing left to do, its result has been used, no wait note or planned work needs it, and the user has nothing left to look at. It closes the tab; the history stays, and op \`message\` reopens it.
 
 ## Work that waits on other work
 This conversation gets compacted, so never rely on remembering who waits for what. Keep it in wait notes, which are saved outside it.
@@ -67,7 +69,7 @@ You are thread \`${thread.id}\` of a project, a worker doing one piece of it. A 
 - Before editing any other git repository, create a worktree for it: \`git -C <repo> worktree add -b ${branch} ${worktrees}/<repo-name>\`.
 - Push, open a pull request or merge only when your brief or the project instructions say so.
 - If something you need is missing (a repository, a secret, a decision only the user can make), do not guess or mock it. Report \`blocked\` with the exact question and finish.
-- Before your final message, call \`project\` with op \`report\`: \`review\` when there is a branch, pull request or document to look at, \`blocked\` when you need the user, \`waiting\` when another thread has to deliver something first (say which and what), \`done\` when nothing is left. Give a one-line summary, and the pull request URL, branch or file as \`link\`. The coordinator gets the report and your final message.
+- Before your final message, call \`project\` with op \`report\`: \`review\` when there is a branch, pull request or document to look at, \`blocked\` when you cannot go on without an answer or a decision, \`waiting\` when another thread has to deliver something first (say which and what), \`done\` when nothing is left. Give a one-line summary, and the pull request URL, branch or file as \`link\`. The coordinator gets the report and your final message.
 - Learned something later threads need (a pitfall, a decision)? Save it with \`project\` op \`remember\`.
 
 ${standingContext(store, project)}`;
@@ -75,9 +77,10 @@ ${standingContext(store, project)}`;
 
 function threadLine(thread: Thread): string {
 	const model = thread.model ? `, ${modelLabel(thread.model)}` : "";
+	const ask = thread.ask ? ` — the user has to: ${thread.ask}` : "";
 	const summary = thread.summary ? ` — ${thread.summary}` : "";
 	const link = thread.link ? ` (${thread.link})` : "";
-	return `- ${thread.id} [${thread.state}${model}]${summary}${link}`;
+	return `- ${thread.id} [${thread.state}${model}]${ask}${summary}${link}`;
 }
 
 export function statusText(store: ProjectStore, project: Project): string {
@@ -113,8 +116,9 @@ export function reportNotes(waits: Wait[], unrecorded: Thread[]): string | undef
 
 /** Has the coordinator write down what so far only its conversation holds. */
 export function reviewText(store: ProjectStore, project: Project): string {
-	return `Check your wait notes. They are the lasting record of which work waits on which thread, and must hold everything about that which you now know only from this conversation.
-Go through every thread below that is not resolved, and any work you mean to start later. For each that cannot go on until another thread delivers, save a note with \`project\` op \`wait\`; clear notes that no longer hold. A thread can wait whatever its state says: \`blocked\` was also used for this. Read a thread's files if you are unsure. Do not message threads or start work for this. Finish with one line per note.
+	return `Check your threads and wait notes. The notes are the lasting record of which work waits on which thread, and must hold everything about that which you now know only from this conversation.
+Go through every thread below that is not resolved, and any work you mean to start later. For each that cannot go on until another thread delivers, save a note with \`project\` op \`wait\`; clear notes that no longer hold. A thread can wait whatever its state says: \`blocked\` was also used for this. Read a thread's files if you are unsure. 
+Then make the rest true: op \`ask\` for each thread the user has to act on, op \`resolve\` for each that is finished and no longer needed. Do not message threads or start work for this. Finish with one line per thread.
 
 ${statusText(store, project)}`;
 }
