@@ -4,7 +4,6 @@ import * as path from "node:path";
 // Project state on disk, shared by the coordinator and its threads, which are
 // separate omp processes. Nothing is cached, each thread has its own file, and
 // every write is an atomic rename. Threads never write project.json.
-//
 //   <root>/<slug>/project.json
 //   <root>/<slug>/INSTRUCTIONS.md     standing brief, sent to every new thread
 //   <root>/<slug>/memory/MEMORY.md    index every thread starts with
