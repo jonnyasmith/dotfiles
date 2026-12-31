@@ -102,9 +102,11 @@ export default function (pi: ExtensionAPI) {
 			savedTools = undefined;
 			widgetText = undefined;
 			ctx.ui.setWidget(WIDGET, undefined);
+			await runner.markCoordinator(undefined);
 			return;
 		}
 		coordinating = project.slug;
+		await runner.markCoordinator(project.slug);
 		announced = new Set(store.grouped(project.slug).get("Waiting on you")?.map(item => item.id));
 		const session = ctx.sessionManager.getSessionFile();
 		if (session && project.session !== session) store.update(project.slug, { session });
@@ -222,6 +224,10 @@ export default function (pi: ExtensionAPI) {
 			refresh(ctx);
 		}, 250);
 	};
+	// The terminal may go on as a shell, or as an omp outside the project.
+	pi.on("session_shutdown", async () => {
+		if (coordinating !== undefined) await runner.markCoordinator(undefined);
+	});
 	pi.on("session_switch", rebind);
 	pi.on("session_branch", rebind);
 

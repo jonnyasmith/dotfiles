@@ -31,6 +31,10 @@ export class ThreadRunner {
 		this.#hc = new Hc(pi);
 	}
 
+	markCoordinator(slug: string | undefined): Promise<void> {
+		return this.#hc.markCoordinator(slug);
+	}
+
 	/** One outcome line per requested thread; one failing does not stop the others. */
 	async start(project: Project, requests: NewThread[]): Promise<string[]> {
 		const prepared: Array<{ request: NewThread; thread?: Thread; problem?: string }> = [];
