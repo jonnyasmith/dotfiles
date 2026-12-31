@@ -4,6 +4,7 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { Hc } from "./hc";
 import { DEFAULT_MODEL } from "./models";
 import { type Project, type ProjectStore, pidAlive, type Thread } from "./store";
+import { Worktrees } from "./worktrees";
 
 export interface NewThread {
 	title: string;
@@ -24,12 +25,14 @@ function threadId(title: string): string {
 /** Starts, continues and stops the omp sessions behind a project's threads. */
 export class ThreadRunner {
 	readonly #hc: Hc;
+	readonly worktrees: Worktrees;
 
 	constructor(
 		readonly pi: ExtensionAPI,
 		readonly store: ProjectStore,
 	) {
 		this.#hc = new Hc(pi);
+		this.worktrees = new Worktrees(pi, store, terminal => this.#hc.isLive(terminal));
 	}
 
 	markCoordinator(slug: string | undefined): Promise<void> {
@@ -86,6 +89,10 @@ export class ThreadRunner {
 				this.store.patchThread(project.slug, id, { state: "failed", summary });
 				throw error;
 			}
+		}
+		if (thread.purged) {
+			await this.worktrees.restore(project.slug, thread);
+			thread = this.#get(project, id);
 		}
 		if (await this.#hc.isLive(thread.terminal)) {
 			await this.#hc.send(thread.terminal as string, `Message from the project coordinator:\n\n${text}`);
