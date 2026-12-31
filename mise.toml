@@ -90,16 +90,22 @@ activate_aggressive = true
 # and offers no way to relocate them, so name the single file we own.
 "~/.config/herdr/config.toml" = {}
 
-# Two files out of a directory that is otherwise state: ~/.omp/agent also holds
+# Named one by one out of a directory that is otherwise state: ~/.omp/agent also holds
 # agent.db (the OAuth and API-key store), history.db, sessions/ and blobs/.
-# Both link despite omp rewriting config.yml from `/settings`: its writer
+# config.yml links despite omp rewriting it from `/settings`: its writer
 # realpaths the path before the tmp-file rename, so the write lands on the
 # target and settings changed in the TUI land back in the repo. It rewrites the
 # whole document from parsed YAML, so a comment in that file would not survive.
 "~/.omp/agent/config.yml" = {}
-# statusline.ts is named per-file rather than linking extensions/ whole: that
-# directory also holds a herdr-installed extension and a symlink into ~/dev.
+# Named one by one rather than linking extensions/ whole: that directory also
+# holds a herdr-installed extension and a symlink into ~/dev.
 "~/.omp/agent/extensions/statusline.ts" = {}
+# Feeds model, effort and context to Over9k's sidebar in Herdr.
+"~/.omp/agent/extensions/over9k-info.ts" = {}
+# /project: a coordinator whose threads each run in a herdr tab, started from
+# the template below. Copied from the omarchy dotfiles, which document it.
+"~/.omp/agent/extensions/projects" = {}
+"~/.config/herdr-core/templates/project-thread.md" = {}
 
 # codex is the one mise-owned AI CLI whose update switch is a config key rather
 # than an env var; see docs/adr/0004-one-updater-per-binary.md. `copy` because
