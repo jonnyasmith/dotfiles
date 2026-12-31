@@ -77,4 +77,4 @@ compaction:
   modelThresholds:
     openai-codex/gpt-6.3-astra: f271000
 update:
-  auto: true
+  auto: false
