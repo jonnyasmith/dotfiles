@@ -30,11 +30,11 @@ statusLine:
     - path
     - git
     - pr
-    - context_pct
-    - quota
+    - status
   rightSegments: 
     - session_name
   separator: powerline-thin
+  showHookStatus: false
   segmentOptions: 
     model: 
       showThinkingLevel: true
