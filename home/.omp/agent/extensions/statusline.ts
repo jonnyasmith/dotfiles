@@ -1,4 +1,10 @@
-import { SEGMENTS, theme, type ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+
+// Publishes `context` and `quota` as hook statuses. The built-in `status`
+// segment in config.yml's `statusLine.leftSegments` draws them, sorted by key.
+
+const TICK_MS = 1_000;
+const REFRESH_MS = 120_000;
 
 /** `_A` in core: 59000 -> "59K", 1048576 -> "1M". */
 function compact(n: number): string {
@@ -26,61 +32,74 @@ function level(percent: number, window: number): "error" | "thinkingHigh" | "war
 export default function (pi: ExtensionAPI) {
 	pi.setLabel("statusline");
 
-	// Replace the built-in `context_pct` in place: keeping the id means the status
-	// line still computes context usage for us (it is skipped unless a configured
-	// segment id is `context_pct` or `context_total`).
-	SEGMENTS.context_pct = {
-		id: "context_pct",
-		render(ctx) {
-			const window = ctx.contextWindow;
-			const used = ctx.contextTokens ?? 0;
-			const percent = ctx.contextPercent;
-			// Tokens used is the number you act on; the window size is a constant
-			// you already know from the model name.
-			const parts = [theme.fg(level(percent ?? 0, window), compact(used))];
-			if (percent !== null && percent !== undefined) {
-				parts.push(theme.fg("dim", `(${Math.round(percent)}%)`));
-			}
-			if (theme.icon.context) parts.unshift(theme.icon.context);
-			return { content: parts.join(" "), visible: true };
-		},
+	let rows: Row[] = [];
+	let fetchedAt = 0;
+	let inflight = false;
+	const shown = new Map<string, string | undefined>();
+
+	const publish = (ctx: ExtensionContext, key: string, text: string | undefined) => {
+		// Every setStatus call repaints, so skip the ones that change nothing.
+		if (shown.get(key) === text) return;
+		shown.set(key, text);
+		ctx.ui.setStatus(key, text);
 	};
 
-	pi.on("session_start", async (_event, ctx) => {
-		// The status line only re-renders on activity, so a refresh that lands
-		// while the session is idle would sit invisible until the next keypress.
-		// Deleting an unset hook-status key is a no-op that requests a repaint.
-		if (ctx.hasUI) repaint = () => ctx.ui.setStatus("quota:repaint", undefined);
-		const timer = ctx.setInterval(() => refresh(), REFRESH_MS);
-		pi.on("session_shutdown", () => ctx.clearTimer(timer));
+	const refresh = async (ctx: ExtensionContext) => {
+		if (inflight || Date.now() - fetchedAt < REFRESH_MS) return;
+		inflight = true;
+		try {
+			const reports = await ctx.modelRegistry.authStorage.usage.reports({
+				baseUrlResolver: (provider) => ctx.modelRegistry.getProviderBaseUrl(provider),
+				background: true,
+				signal: AbortSignal.timeout(8_000),
+			});
+			if (reports) rows = parse(reports);
+		} catch {
+			// Offline or timed out: keep the last figures until the next refresh.
+		} finally {
+			fetchedAt = Date.now();
+			inflight = false;
+		}
+	};
+
+	pi.on("session_start", (_event, ctx) => {
+		if (!ctx.hasUI || ctx.agent.kind !== "main") return;
+		// Polling also catches model switches, compaction and branch changes.
+		const tick = () => {
+			void refresh(ctx);
+			publish(ctx, "context", contextText(ctx));
+			publish(ctx, "quota", quotaText(ctx, rows));
+		};
+		tick();
+		ctx.setInterval(tick, TICK_MS);
 	});
+}
+
+function contextText(ctx: ExtensionContext): string | undefined {
+	const usage = ctx.getContextUsage();
+	if (!usage) return undefined;
+	const { theme } = ctx.ui;
+	const percent = usage.percent;
+	// Tokens used is the number you act on; the window size is a constant
+	// you already know from the model name.
+	const parts = [theme.fg(level(percent ?? 0, usage.contextWindow), compact(usage.tokens ?? 0))];
+	if (percent !== null && percent !== undefined) parts.push(theme.fg("dim", `(${Math.round(percent)}%)`));
+	const icon = theme.symbols.symbol("icon.context");
+	if (icon) parts.unshift(theme.fg("statusLineContext", icon));
+	return parts.join(" ");
 }
 
 // ---------------------------------------------------------------------------
 // `quota`: the active provider's 5h/7d subscription windows. The built-in
-// `usage` segment covers the same ground but renders nothing until its report
-// arrives and never shows reset wall-clocks.
+// `usage` segment covers the same ground but shows countdowns, not reset
+// wall-clocks.
 // ---------------------------------------------------------------------------
 
 type Window = { percent: number; resetsAt?: number; tiered: boolean };
-type Row = { provider: string; label: string; fiveHour?: Window; sevenDay?: Window };
+type Row = { provider: string; fiveHour?: Window; sevenDay?: Window };
 
-const LABELS: Record<string, string> = {
-	anthropic: "claude",
-	"openai-codex": "codex",
-	openai: "openai",
-	google: "gemini",
-	"google-antigravity": "antigravity",
-};
-
-type UsageSession = { fetchUsageReports?: (signal?: AbortSignal) => Promise<unknown> };
-
-const REFRESH_MS = 120_000;
-let rows: Row[] = [];
-let fetchedAt = 0;
-let inflight = false;
-let repaint: (() => void) | null = null;
-let liveSession: UsageSession | null = null;
+/** OpenAI retired the 5h rolling window; only the 7d budget is real there. */
+const NO_FIVE_HOUR: Record<string, true> = { openai: true, "openai-codex": true };
 
 /** Core's `r9`: usedFraction, else used/limit, else percent, else 1-remaining. */
 function usedFraction(amount: Record<string, number | string | undefined> | undefined): number | undefined {
@@ -103,16 +122,13 @@ function parse(reports: unknown): Row[] {
 	for (const report of reports) {
 		const provider = report?.provider;
 		if (typeof provider !== "string" || !Array.isArray(report.limits)) continue;
-		const row = byProvider.get(provider) ?? {
-			provider,
-			label: LABELS[provider] ?? provider,
-		};
+		const row: Row = byProvider.get(provider) ?? { provider };
 		for (const limit of report.limits) {
 			const fraction = usedFraction(limit?.amount);
 			if (fraction === undefined) continue;
 			const id = limit.window?.id ?? limit.scope?.windowId;
 			const key = id === "5h" ? "fiveHour" : id === "7d" ? "sevenDay" : undefined;
-			if (!key) continue;
+			if (!key || (key === "fiveHour" && NO_FIVE_HOUR[provider])) continue;
 			const percent = fraction * 100;
 			// Providers report per-tier sub-buckets beside the account-wide window
 			// (`7 days (Spark)`, `Claude 7 Day (Fable)`). The untiered one is the
@@ -127,87 +143,47 @@ function parse(reports: unknown): Row[] {
 	return [...byProvider.values()];
 }
 
-function refresh(): void {
-	const session = liveSession;
-	if (inflight || typeof session?.fetchUsageReports !== "function") return;
-	if (fetchedAt > 0 && Date.now() - fetchedAt < REFRESH_MS) return;
-	inflight = true;
-	// Detached on purpose: the status line renders synchronously. A throw here
-	// would be an uncaught rejection (fatal to the session), hence the catch.
-	session
-		.fetchUsageReports(AbortSignal.timeout(8_000))
-		.then((reports) => {
-			rows = parse(reports);
-			repaint?.();
-		})
-		.catch(() => {})
-		.finally(() => {
-			fetchedAt = Date.now();
-			inflight = false;
-		});
-}
-
 /** Core's `IN5`. */
-function quotaColor(percent: number): string {
+function quotaColor(percent: number): "error" | "warning" | "muted" {
 	if (percent >= 80) return "error";
 	if (percent >= 50) return "warning";
 	return "muted";
 }
 
 /** 5h windows land today: a wall clock is more useful than a countdown. */
-function resetClock(resetsAt: number | undefined, hour12: boolean): string {
+function resetClock(resetsAt: number | undefined): string {
 	if (resetsAt === undefined || !Number.isFinite(resetsAt)) return "";
 	return new Intl.DateTimeFormat(undefined, {
 		hour: "numeric",
 		minute: "2-digit",
-		hour12,
+		hour12: false,
 	}).format(new Date(resetsAt));
 }
 
 /** Same day -> the clock is enough; otherwise name the day it lands on. */
-function resetDay(resetsAt: number | undefined, hour12: boolean, now: number): string {
+function resetDay(resetsAt: number | undefined, now: number): string {
 	if (resetsAt === undefined || !Number.isFinite(resetsAt)) return "";
 	const at = new Date(resetsAt);
-	const clock = resetClock(resetsAt, hour12);
+	const clock = resetClock(resetsAt);
 	if (at.toDateString() === new Date(now).toDateString()) return clock;
 	const day = new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(at);
 	return `${day} ${clock}`;
 }
 
-SEGMENTS.quota = {
-	id: "quota",
-	render(ctx) {
-		liveSession = ctx.session;
-		refresh();
-		if (rows.length === 0) return { content: "", visible: false };
-
-		const opts = (ctx.options.quota ?? {}) as { allProviders?: boolean };
-		const current = ctx.session.state?.model?.provider ?? ctx.session.model?.provider;
-		const hour12 = (ctx.options.time?.format ?? "24h") === "12h";
-		// Default to the provider actually serving this session; the others are
-		// noise until you switch models, and `/model` re-renders this segment.
-		const visible = opts.allProviders
-			? [...rows].sort((a, b) =>
-					a.provider === current ? -1 : b.provider === current ? 1 : a.label.localeCompare(b.label),
-				)
-			: rows.filter((row) => row.provider === current);
-		if (visible.length === 0) return { content: "", visible: false };
-
-		const now = Date.now();
-		const chunks = visible.map((row) => {
-			const windows: string[] = [];
-			const window = (name: string, win: Window | undefined, at: string) => {
-				if (!win) return;
-				const pct = theme.fg(quotaColor(win.percent), `${Math.round(win.percent)}%`);
-				windows.push(`${name} ${pct}${at ? theme.fg("dim", ` (${at})`) : ""}`);
-			};
-			window("5h", row.fiveHour, resetClock(row.fiveHour?.resetsAt, hour12));
-			window("7d", row.sevenDay, resetDay(row.sevenDay?.resetsAt, hour12, now));
-			const label = opts.allProviders ? `${theme.fg("dim", row.label)} ` : "";
-			return `${label}${windows.join(theme.sep.dot)}`;
-		});
-
-		const body = chunks.join("  ");
-		return { content: theme.icon.time ? `${theme.icon.time} ${body}` : body, visible: true };
-	},
-};
+function quotaText(ctx: ExtensionContext, rows: Row[]): string | undefined {
+	// Only the provider serving this session; the others are noise until you switch.
+	const row = rows.find((r) => r.provider === ctx.model?.provider);
+	if (!row) return undefined;
+	const { theme } = ctx.ui;
+	const windows: string[] = [];
+	const window = (name: string, win: Window | undefined, at: string) => {
+		if (!win) return;
+		const pct = theme.fg(quotaColor(win.percent), `${Math.round(win.percent)}%`);
+		windows.push(`${theme.fg("muted", name)} ${pct}${at ? theme.fg("dim", ` (${at})`) : ""}`);
+	};
+	window("5h", row.fiveHour, resetClock(row.fiveHour?.resetsAt));
+	window("7d", row.sevenDay, resetDay(row.sevenDay?.resetsAt, Date.now()));
+	const body = windows.join(theme.fg("dim", theme.symbols.symbol("sep.dot")));
+	const icon = theme.symbols.symbol("icon.time");
+	return icon ? `${theme.fg("muted", icon)} ${body}` : body;
+}
