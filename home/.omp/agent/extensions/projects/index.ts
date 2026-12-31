@@ -49,7 +49,7 @@ const SUBCOMMANDS: Record<string, string> = {
 	new: "Create a project here: /project new <name>",
 	open: "Open a project: /project open [name]",
 	threads: "Browse threads, resolve or reopen them",
-	waits: "Have the coordinator check its notes on what waits for what",
+	waits: "Have the coordinator check every thread: what waits, what needs you, what can close",
 	instructions: "Edit the brief every new thread starts with",
 	memory: "Edit the project memory index",
 	goal: "Set the one-line goal",
@@ -110,7 +110,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		coordinating = project.slug;
 		await runner.markCoordinator(project.slug);
-		announced = new Set(store.grouped(project.slug).get("Waiting on you")?.map(item => item.id));
+		announced = new Set(store.grouped(project.slug).get("Needs you")?.map(item => item.id));
 		const session = ctx.sessionManager.getSessionFile();
 		if (session && project.session !== session) store.update(project.slug, { session });
 		savedTools ??= pi.getActiveTools();
@@ -169,26 +169,23 @@ export default function (pi: ExtensionAPI) {
 		chase(project);
 		const { theme } = ctx.ui;
 		const groups = store.grouped(project.slug);
-		const waiting = groups.get("Waiting on you") ?? [];
-		const review = groups.get("Ready for review") ?? [];
+		const waiting = groups.get("Needs you") ?? [];
 		const working = groups.get("Working") ?? [];
 		const held = groups.get("Waiting on a thread") ?? [];
 
 		for (const item of waiting) {
-			if (!announced.has(item.id)) ctx.ui.notify(`${item.title} needs you: ${item.summary ?? item.state}`, "warning");
+			if (!announced.has(item.id)) ctx.ui.notify(`${item.title} needs you: ${item.ask ?? item.summary ?? item.state}`, "warning");
 		}
 		announced = new Set(waiting.map(item => item.id));
 
 		const counts = [
 			project.paused ? theme.fg("warning", "paused") : undefined,
-			waiting.length > 0 ? theme.fg("warning", `${waiting.length} waiting on you`) : undefined,
-			review.length > 0 ? theme.fg("accent", `${review.length} ready for review`) : undefined,
+			waiting.length > 0 ? theme.fg("warning", `${waiting.length} need${waiting.length === 1 ? "s" : ""} you`) : undefined,
 			working.length > 0 ? theme.fg("dim", `${working.length} working`) : undefined,
 			held.length > 0 ? theme.fg("dim", `${held.length} waiting on a thread`) : undefined,
 		].filter(part => part !== undefined);
 		const rows = [
 			...waiting.map(item => ({ item, mark: theme.fg("warning", "!") })),
-			...review.map(item => ({ item, mark: theme.fg("accent", "◆") })),
 			...working.map(item => ({ item, mark: theme.fg("dim", "•") })),
 		];
 		const lines = [
@@ -197,7 +194,7 @@ export default function (pi: ExtensionAPI) {
 				.slice(0, WIDGET_ROWS)
 				.map(({ item, mark }) => {
 					const model = item.model ? ` (${modelLabel(item.model)})` : "";
-					return `  ${mark} ${item.title}${theme.fg("dim", `${model}  ${item.summary ?? ""}`)}`;
+					return `  ${mark} ${item.title}${theme.fg("dim", `${model}  ${item.ask ?? item.summary ?? ""}`)}`;
 				}),
 		];
 		if (rows.length > WIDGET_ROWS) lines.push(theme.fg("dim", `  +${rows.length - WIDGET_ROWS} more: /project threads`));
@@ -296,6 +293,7 @@ export default function (pi: ExtensionAPI) {
 			pid: process.pid,
 			terminal: process.env.HC_TERMINAL_ID,
 			fork: undefined,
+			ask: undefined,
 			summary: record.state === "failed" ? undefined : record.summary,
 			// Follows a /model switch the user made in the thread itself.
 			model: current && !(record.model && sameModel(record.model, current)) ? current : record.model,
@@ -340,16 +338,16 @@ export default function (pi: ExtensionAPI) {
 	// -----------------------------------------------------------------------
 
 	const parameters = type({
-		op: "'status' | 'start' | 'message' | 'remember' | 'forget' | 'report' | 'wait' | 'clear' | 'resolve' | 'reopen' | 'update'",
+		op: "'status' | 'start' | 'message' | 'remember' | 'forget' | 'report' | 'ask' | 'wait' | 'clear' | 'resolve' | 'reopen' | 'update'",
 		"threads?": type({
 			title: type("string").describe("short and specific"),
 			brief: type("string").describe("outcome, constraints, how it knows it is done"),
 			"folder?": type("string").describe("where to work; default the project folder"),
 			"model?": "string",
 		}).array(),
-		"text?": type("string").describe("message, note, note to forget, wait note, or report summary"),
+		"text?": type("string").describe("message, note, note to forget, wait note, what the user has to do, or report summary"),
 		"state?": type("'review' | 'blocked' | 'waiting' | 'done'").describe(
-			"review: something to look at; blocked: only the user can help; waiting: another thread has to deliver first, say which and what; done: nothing left",
+			"review: something to look at; blocked: needs an answer or decision; waiting: another thread has to deliver first, say which and what; done: nothing left",
 		),
 		"on?": type("string[]").describe("thread ids a wait note depends on"),
 		"link?": type("string").describe("pull request URL, branch or file to look at"),
@@ -370,8 +368,9 @@ export default function (pi: ExtensionAPI) {
 - remember / forget: add one note to project memory, or drop the notes containing \`text\`
 - report (threads only): \`state\` + one-line \`text\` + optional \`link\`, before your final message
 - resolve / reopen (coordinator only): \`thread\` is done with, or not after all
+- ask (coordinator only): mark \`thread\` as needing the user; \`text\` says what they have to do
 - wait (coordinator only): save the note on what \`thread\` waits for: \`on\` and \`text\`; replaces its earlier note
-- clear (coordinator only): drop the wait note of \`thread\`
+- clear (coordinator only): drop the wait note of \`thread\`, and its mark as needing the user
 - update (coordinator only): change \`goal\`, \`instructions\` (replaces them all), \`model\` for new threads or \`maxThreads\` (0 = no limit)`,
 		parameters,
 		defaultInactive: true,
@@ -444,6 +443,7 @@ export default function (pi: ExtensionAPI) {
 					if (unknown.length > 0) throw new Error(`No thread ${unknown.join(", ")}. Threads: ${ids.join(", ")}`);
 					if (on.includes(waiting)) throw new Error("A thread cannot wait on itself.");
 					store.setWait(slug, waiting, on, text);
+					if (ids.includes(waiting)) store.settleAsk(slug, waiting);
 					const circle = store.waits(slug).filter(item => on.includes(item.thread) && item.on.includes(waiting));
 					return say(
 						[
@@ -455,9 +455,26 @@ export default function (pi: ExtensionAPI) {
 							.join("\n"),
 					);
 				}
-				case "clear":
+				case "ask": {
 					coordinatorOnly();
-					return say(store.clearWait(slug, params.thread ?? "") ? "Cleared." : `No wait note for "${params.thread ?? ""}".`);
+					const ask = params.text?.replace(/\s+/g, " ").trim();
+					if (!params.thread || !ask) throw new Error("ask needs thread and text.");
+					const target = store.thread(slug, params.thread);
+					if (!target) throw new Error(`No thread "${params.thread}".`);
+					if (target.state === "working" || target.state === "resolved") {
+						throw new Error(`${target.id} is ${target.state}. Ask the user here instead.`);
+					}
+					store.patchThread(slug, target.id, { ask });
+					refresh(ctx);
+					return say("Marked as needing the user. Ask them in your reply too.");
+				}
+				case "clear": {
+					coordinatorOnly();
+					const id = params.thread ?? "";
+					const cleared = [store.clearWait(slug, id), store.settleAsk(slug, id)].includes(true);
+					refresh(ctx);
+					return say(cleared ? "Cleared." : `Nothing to clear for "${id}".`);
+				}
 				case "resolve":
 					coordinatorOnly();
 					await runner.resolve(project, params.thread ?? "");

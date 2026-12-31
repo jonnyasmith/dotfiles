@@ -16,6 +16,8 @@ const MEMORY_INJECT_MAX = 12_000;
 /** How long the coordinator has to deal with a note before it is asked about it. */
 const CHASE_MS = 60_000;
 const STALE_MS = 12 * 60 * 60 * 1000;
+/** How long a blocked thread is the coordinator's to deal with before the user is shown it. */
+const UNHANDLED_MS = 2 * 60_000;
 const AUTO_RESOLVE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface Project {
@@ -46,6 +48,8 @@ export interface Thread {
 	state: ThreadState;
 	/** What the thread last said about itself; outlives the run that said it. */
 	reported?: Reported;
+	/** What the coordinator says the user has to do for it. */
+	ask?: string;
 	summary?: string;
 	link?: string;
 	/** Closing words of the last run. */
@@ -83,10 +87,10 @@ export interface Wait {
 }
 
 export const GROUPS = [
-	"Waiting on you",
-	"Ready for review",
+	"Needs you",
 	"Working",
 	"Waiting on a thread",
+	"Done",
 	"Idle",
 	"Resolved",
 ] as const;
@@ -137,22 +141,20 @@ export function slugify(name: string): string {
 		.replace(/-+$/, "");
 }
 
-export function groupOf(thread: Thread, now = Date.now()): Group {
-	switch (thread.state) {
-		case "blocked":
-		case "failed":
-			return "Waiting on you";
-		case "review":
-			return "Ready for review";
-		case "working":
-			return "Working";
-		case "waiting":
-			return "Waiting on a thread";
-		case "resolved":
-			return "Resolved";
-		default:
-			return now - thread.updatedAt > AUTO_RESOLVE_MS ? "Resolved" : "Idle";
-	}
+/**
+ * Where a thread stands for the user. What it reports is for the coordinator, who
+ * decides whether the user is needed (`ask`) or another thread (`noted`: it has a wait note).
+ * herdr's sidebar follows the same rules: THREAD_STATES in the over9k mod.
+ */
+export function groupOf(thread: Thread, noted = false, now = Date.now()): Group {
+	const age = now - thread.updatedAt;
+	if (thread.state === "working") return "Working";
+	if (thread.state === "resolved") return "Resolved";
+	if (thread.state === "failed" || thread.ask) return "Needs you";
+	if (noted || thread.state === "waiting") return "Waiting on a thread";
+	if (thread.state === "blocked") return age > UNHANDLED_MS ? "Needs you" : "Idle";
+	if (age > AUTO_RESOLVE_MS) return "Resolved";
+	return thread.state === "idle" ? "Idle" : "Done";
 }
 
 export class ProjectStore {
@@ -301,6 +303,13 @@ export class ProjectStore {
 		return kept.length < waits.length;
 	}
 
+	/** The user is no longer needed; false when they were not. */
+	settleAsk(slug: string, id: string): boolean {
+		if (!this.thread(slug, id)?.ask) return false;
+		this.patchThread(slug, id, { ask: undefined });
+		return true;
+	}
+
 	/** Marks the notes that wait on any of `ids`; returns them. */
 	markNews(slug: string, ids: string[], now = Date.now()): Wait[] {
 		const touched: Wait[] = [];
@@ -369,7 +378,8 @@ export class ProjectStore {
 
 	grouped(slug: string): Map<Group, Thread[]> {
 		const groups = new Map<Group, Thread[]>(GROUPS.map(group => [group, []]));
-		for (const thread of this.threads(slug)) groups.get(groupOf(thread))?.push(thread);
+		const noted = new Set(this.waits(slug).map(item => item.thread));
+		for (const thread of this.threads(slug)) groups.get(groupOf(thread, noted.has(thread.id)))?.push(thread);
 		return groups;
 	}
 }

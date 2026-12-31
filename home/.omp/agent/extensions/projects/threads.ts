@@ -82,7 +82,7 @@ export class ThreadRunner {
 
 	async resolve(project: Project, id: string): Promise<void> {
 		await this.close(this.#get(project, id));
-		const thread = this.store.patchThread(project.slug, id, { state: "resolved", reported: undefined });
+		const thread = this.store.patchThread(project.slug, id, { state: "resolved", reported: undefined, ask: undefined });
 		this.store.clearWait(project.slug, id);
 		this.store.markNews(project.slug, [id]);
 		// Nobody needs to hear how a thread that is finished with ended.
@@ -169,6 +169,7 @@ export class ThreadRunner {
 			pid: process.pid,
 			terminal: undefined,
 			reported: undefined,
+			ask: undefined,
 			// An old failure says nothing about the new attempt.
 			summary: thread.state === "failed" ? undefined : thread.summary,
 		});

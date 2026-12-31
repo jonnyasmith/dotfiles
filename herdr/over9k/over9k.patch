@@ -221,31 +221,57 @@ index 0000000..d64af29
 +
 +main()
 diff --git a/over9k/main.js b/over9k/main.js
-index d367078..2f84fc5 100644
+index d367078..f9a4d00 100644
 --- a/over9k/main.js
 +++ b/over9k/main.js
-@@ -152,6 +152,20 @@ const SSH_PROCS = `for p in $(pgrep -x 'ssh|mosh|mosh-client|tailscale|et'); do
+@@ -152,6 +152,46 @@ const SSH_PROCS = `for p in $(pgrep -x 'ssh|mosh|mosh-client|tailscale|et'); do
    t=$(tr '\\0' '\\n' < /proc/$p/environ 2>/dev/null | sed -n 's/^HC_TERMINAL_ID=//p')
    [ -n "$t" ] && printf '%s\\t%s\\t%s\\n' "$t" "$(readlink /proc/$p/cwd)" "$(tr '\\0' '\\t' < /proc/$p/cmdline)"
  done`;
 +// oh-my-pi projects (its /project extension): a coordinator (label project.coordinator)
 +// and threads (label project), each an omp in a terminal of its own with no parent, so
-+// they outlive it. What each thread last said of itself, a line each: terminal, state.
++// they outlive it. How each thread stands for you, by the rules of groupOf in the
++// extension's store.ts: terminal -> state, and why.
 +const THREAD_STATES = `
-+import glob, json, os
++import glob, json, os, time
 +out = {}
-+for f in glob.glob(os.path.expanduser("~/.omp/agent/projects/*/threads/*.json")):
-+    try:
-+        t = json.load(open(f, encoding="utf-8"))
-+        if t.get("terminal"): out[t["terminal"]] = t.get("state")
++def alive(pid):
++    try: os.kill(pid, 0)
++    except PermissionError: return True
++    except (OSError, TypeError): return False
++    return True
++for d in glob.glob(os.path.expanduser("~/.omp/agent/projects/*/")):
++    waits = {}
++    try: waits = {w["thread"]: w["on"] for w in json.load(open(d + "waits.json", encoding="utf-8"))}
 +    except Exception: pass
++    for f in glob.glob(d + "threads/*.json"):
++        try:
++            t = json.load(open(f, encoding="utf-8"))
++            if not t.get("terminal"): continue
++            state, why, on = t.get("state"), t.get("summary"), waits.get(t["id"])
++            if state == "working": s = "working" if alive(t.get("pid")) else "failed"
++            elif state == "failed": s = "failed"
++            elif t.get("ask"): s, why = "you", t["ask"]
++            elif on: s, why = "waiting", "on " + ", ".join(on)
++            elif state == "waiting": s = "waiting"
++            elif state == "blocked" and time.time() - t["updatedAt"] / 1000 > 120: s = "you"
++            elif state in ("done", "review", "resolved"): s = "done"
++            else: s = "idle"
++            out[t["terminal"]] = {"state": s, "why": (why or "")[:200]}
++        except Exception: pass
 +print(json.dumps(out))
 +`;
++const THREAD_MARKS = {
++  waiting: { says: "Waiting", color: (t) => t.muted },
++  you: { says: "Needs you", color: () => MARK.ansi3 },
++  failed: { says: "Failed", color: (t) => t.ansi1 },
++  done: { says: "Done", color: (t) => t.ansi2 },
++};
 +const machineOf = (address) => (address.includes("/") ? address.split("/")[0] : null);
  // The destination in a connection's words, and how: the first word that isn't
  // an option (or an option's value); tailscale only counts as "tailscale ssh".
  function sshDestination(args) {
-@@ -215,7 +229,7 @@ const LINK_COLORS = ["#5b8def", "#e3814f", "#3fae6a", "#d9649a", "#8b7cf6", "#22
+@@ -215,7 +255,7 @@ const LINK_COLORS = ["#5b8def", "#e3814f", "#3fae6a", "#d9649a", "#8b7cf6", "#22
  // `icon`: BOT for an agent run in a terminal of its own (Herdr's: Codex, Pi,
  // Claude), SUB (a smaller, round robot) for a Claude Code subagent, CPU for a
  // process (a server, a build).
@@ -254,7 +280,7 @@ index d367078..2f84fc5 100644
  // A Claude Code session's scheduled prompt (CronCreate, /loop).
  const CLOCK = "mods/over9k/clock.svg";
  // A chip linking what an agent started with the space it works in: "out" on its
-@@ -261,6 +275,13 @@ const OPTIONS = { keepUpToDate: false, layout: "expanded", model: true, effort:
+@@ -261,6 +301,13 @@ const OPTIONS = { keepUpToDate: false, layout: "expanded", model: true, effort:
    subModel: true, subEffort: true, subContext: true, subTime: true };
  
  // Model families with a logo of their own, a badge on the agent's icon.
@@ -268,18 +294,18 @@ index d367078..2f84fc5 100644
  const FAMILY = [{ match: /qwen/i, icon: "mods/over9k/qwen.svg", color: "#6f69f7" }];
  function badge(el, fam, bg) {
    if (!fam) return el;
-@@ -378,6 +399,10 @@ export default class Spaces extends View {
+@@ -378,6 +425,10 @@ export default class Spaces extends View {
      this.wasWorking = {};
      // Agents whose sub-agents are shown (folded by default).
      try { this.subsOpen = new Set(JSON.parse(localStorage.getItem("agents.subsOpen") ?? "[]")); } catch { this.subsOpen = new Set(); }
 +    // Projects whose threads are folded away (shown by default): "machine|project".
 +    try { this.threadsFolded = new Set(JSON.parse(localStorage.getItem("agents.threadsFolded") ?? "[]")); } catch { this.threadsFolded = new Set(); }
-+    this.threadState = {}; // a thread's terminal -> review, blocked, ...
++    this.threadState = {}; // a thread's terminal -> { state, why } (THREAD_STATES)
 +    this.threadsOf = new Map(); // a coordinator's terminal -> its threads' rows (termRows)
      // The filter at the top (filterBar): null shows everything, else only agents
      // in that state (FILTERS) and the spaces they're in.
      try { this.filter = localStorage.getItem("agents.filter") || null; } catch { this.filter = null; }
-@@ -699,11 +724,25 @@ export default class Spaces extends View {
+@@ -699,11 +750,25 @@ export default class Spaces extends View {
            const r = await (m ? exec("python3", ["-c", script], { on: m }) : python(["-c", script])).catch(() => null);
            try { into[key] = JSON.parse(r?.stdout || "{}"); } catch { into[key] = {}; }
          }
@@ -306,7 +332,7 @@ index d367078..2f84fc5 100644
              const agy = ai[m ?? ""]?.[t];
              // Antigravity: what its status line saved, if it's on, adds the context
              // (agy's files don't have it readably); the rest from agy-info.py wins.
-@@ -720,6 +759,19 @@ export default class Spaces extends View {
+@@ -720,6 +785,19 @@ export default class Spaces extends View {
              }
            } catch {}
          }
@@ -326,7 +352,7 @@ index d367078..2f84fc5 100644
          await this.syncHelpers();
          const ssh = await this.findSsh();
          // Claude Code's subagents, per agent: from its transcript's folder (subagents.sh).
-@@ -809,6 +861,13 @@ export default class Spaces extends View {
+@@ -809,6 +887,13 @@ export default class Spaces extends View {
            for (const k of Object.keys(this.lastWork)) if (!live.has(k)) delete this.lastWork[k];
            localStorage.setItem("agents.lastWork", JSON.stringify(this.lastWork));
          }
@@ -340,7 +366,7 @@ index d367078..2f84fc5 100644
          // Pi's model, thinking level and context: its footer, per terminal.
          const pi = {};
          for (const a of agents()) {
-@@ -879,7 +938,7 @@ export default class Spaces extends View {
+@@ -879,7 +964,7 @@ export default class Spaces extends View {
        } catch {}
        // The agents on a model this server holds, by the names the rows show.
        const users = agents().filter((a) => {
@@ -349,7 +375,7 @@ index d367078..2f84fc5 100644
          return raw && (this.models[raw.id] ?? this.models[raw.model])?.port === port;
        }).map((a) => agentTask(a, this.frame?.ps.find((p) => p.terminal === a.address)?.cwd) || appName(a) || a.address);
        openOverlay({ mod: "over9k-server-stop", kind: "dialog", width: 400, height: 170, props: { name, port, pid, stop, agents: users } });
-@@ -944,14 +1003,46 @@ export default class Spaces extends View {
+@@ -944,6 +1029,27 @@ export default class Spaces extends View {
          .child(chevron()));
    }
  
@@ -374,29 +400,18 @@ index d367078..2f84fc5 100644
 +        .child(svg(`mods/workspace-chrome/chevron-${this.threadsFolded.has(key) ? "right" : "down"}.svg`).size(8)));
 +  }
 +
-+  // What a thread wants, once it has stopped working: review, blocked, failed (you), or
-+  // waiting (another thread).
-+  threadNote(a, t) {
-+    const state = a && a.status !== "working" ? this.threadState[a.address] : null;
-+    return ["review", "blocked", "waiting", "failed"].includes(state) ? div().flex_none().text_size(11).line_height("13px").text_color(state === "review" ? t.ansi4 : state === "waiting" ? t.dim : t.ansi1).child(state) : null;
-+  }
-+
    // An agent row's details and its subagents chip. `withChip` false: the row
    // shows the chip elsewhere (expanded, at its end).
    // What goes at the end of an agent row: its link chip when it also works on
-   // another computer (ssh'd there: findSsh; listed there too, sshRows, and
-   // hovering either row lights up the other), then its count chip.
-+  // A project's thread starts with what it wants of you (threadNote).
+@@ -952,6 +1058,7 @@ export default class Spaces extends View {
    endChips(a, p, t) {
      const to = this.sshedTo(p.terminal, "self");
-+    const thread = (this.frame.terms ?? []).some((k) => k.address === p.terminal && k.labels?.project);
      const els = [
-+      thread && this.threadNote(a, t),
 +      this.threadsOf.has(p.terminal) && this.threadsChip(p, t),
        to && linkChip(t, `ssh-${p.terminal}`, { dir: "out", icon: a ? BOT : CPU, color: this.linkColor(p.terminal), to }),
        a && this.subCount(a) > 0 && this.subsChip(a, p, t),
      ].filter(Boolean);
-@@ -972,7 +1063,9 @@ export default class Spaces extends View {
+@@ -972,7 +1079,9 @@ export default class Spaces extends View {
        // space's colour, and the computer when it's another.
        this.tagWhere ? div().text_color(this.tagWhere.color ?? t.dim).child(this.tagWhere.folder) : null,
        this.tagWhere?.machine ? div().child(this.tagWhere.machine) : null,
@@ -407,7 +422,7 @@ index d367078..2f84fc5 100644
        o.effort && i.effort ? h_flex().items_center().child(i.effort === "medium" ? "med" : i.effort)
          .when(Boolean(i.ultracode), (el) => el.child(div().text_color(MARK.ansi5).child("*"))) : null,
        // Context always shows when on: 0% before the first reply.
-@@ -1061,7 +1154,7 @@ export default class Spaces extends View {
+@@ -1061,7 +1170,7 @@ export default class Spaces extends View {
        ...own.map((s) => ({ dir: trim(s.folder), key: s.id })),
        ...this.projects.map((d) => ({ dir: d, key: own.find((s) => trim(s.folder) === d)?.id ?? own.find((s) => inside(s.folder, d))?.id ?? `d:${d}` })),
      ];
@@ -416,7 +431,7 @@ index d367078..2f84fc5 100644
      this.wantTops = new Set();
      for (const p of ps) {
        const mine = p.terminal && spaceOfTab.get(p.tab);
-@@ -1084,8 +1177,20 @@ export default class Spaces extends View {
+@@ -1084,8 +1193,20 @@ export default class Spaces extends View {
            key = `d:${this.tops.get(cwd) ?? cwd}`;
          }
        }
@@ -439,7 +454,7 @@ index d367078..2f84fc5 100644
      }
      return groups;
    }
-@@ -1126,18 +1231,34 @@ export default class Spaces extends View {
+@@ -1126,18 +1247,35 @@ export default class Spaces extends View {
      const child = (term) => Boolean(live.get(term)?.parent && live.has(live.get(term).parent))
        // A subagent's or a process's live view (view()) too: its row is under the agent.
        || live.get(term)?.labels?.over9k === "view" || Object.values(this.viewers ?? {}).includes(term);
@@ -458,7 +473,9 @@ index d367078..2f84fc5 100644
 +    const build = ({ p, space, tab }, thread = null) => {
        this.vis.push(`p:${p.pane}`);
        const a = byPane.get(p.pane);
-       const idle = !a || a.status === "idle" || a.status === "done";
+-      const idle = !a || a.status === "idle" || a.status === "done";
++      const stands = this.standing(a), wants = stands === "you" || stands === "failed";
++      const idle = !a || (!wants && (a.status === "idle" || a.status === "done"));
        // Claude Code's status line writes its info to a file; Codex's is in its title.
 -      const codex = a && isCodex(a) ? codexTitle(a.title) : null;
 +      const codex = a && isCodex(a) ? (this.info[a.address] ?? codexTitle(a.title)) : null;
@@ -477,7 +494,16 @@ index d367078..2f84fc5 100644
        // Picked itself, or going with a picked space (its own) or folder row.
        const picked = this.sel.has(`p:${p.pane}`) || this.sel.has(`s:${space.id}`) || (key.startsWith("d:") && this.sel.has(key));
        // Expanded (over9k-options): an agent with info takes two lines, its name
-@@ -1180,29 +1301,47 @@ export default class Spaces extends View {
+@@ -1148,6 +1286,8 @@ export default class Spaces extends View {
+       const row = lit(h_flex().id(`term-${p.terminal}`), this.hoverLink?.source === p.terminal && this.hoverLink).h(two ? 36 : 26).flex_none().pl(4 + indent).pr(8).gap(8).items_center().rounded(8)
+         .when(space.active && focusedHere(p) && !picked, (el) => el.bg(t.hover))
+         .when(picked, (el) => el.bg(t.accent + "38"))
++        // Why a project's thread isn't working (its ring gives way to the x on hover).
++        .when(Boolean(THREAD_MARKS[stands]), (el) => el.tooltip([THREAD_MARKS[stands].says, this.threadState[a.address].why].filter(Boolean).join(stands === "waiting" && /^on /.test(this.threadState[a.address].why) ? " " : ": ")))
+         .hover((s) => s.bg(t.hover))
+         .on_hover((on, cx) => {
+           if (on) this.hoverTerm = p.pane; else if (this.hoverTerm === p.pane) this.hoverTerm = null;
+@@ -1180,29 +1320,47 @@ export default class Spaces extends View {
          // terminal's is always the terminal's (not whatever it runs now, like sleep's).
          .child(h_flex().flex_none().gap(4).items_center()
            .child(h_flex().w(16).flex_none().justify_center()
@@ -532,7 +558,7 @@ index d367078..2f84fc5 100644
    }
  
    // Double-click: rename it, as the pane menu's Rename does (over9k-rename: an
-@@ -1618,7 +1757,7 @@ export default class Spaces extends View {
+@@ -1618,7 +1776,7 @@ export default class Spaces extends View {
        const sshed = this.sshedTo(k.address);
        const c = (where || sshed) && this.linkColor(k.address);
        // An agent's details as on any agent row: model, context, time.
@@ -541,7 +567,7 @@ index d367078..2f84fc5 100644
        const raw = ka && (codex ? (codex.model ? codex : null) : isPi(ka) ? this.piInfo[ka.address] : this.info[ka.address]);
        const info = raw && this.withModel(raw, ka);
        // Herdr's start time when it gives one, else when first seen here.
-@@ -1654,7 +1793,7 @@ export default class Spaces extends View {
+@@ -1654,7 +1812,7 @@ export default class Spaces extends View {
          .child(agentIcon(a.program))
          .child(body(div().text_color(t.muted).child(x.desc || "Subagent"),
            [facts(now - x.at > 60 && "waiting", o.subModel && x.model && modelName(x.model), o.subEffort && effortName(x.effort),
@@ -550,6 +576,28 @@ index d367078..2f84fc5 100644
              sshed && linkChip(t, `sub-chip-${a.address}-${x.id}`, { dir: "out", icon: SUB, color: c, to: sshed })].filter(Boolean)));
      };
  
+@@ -1839,9 +1997,21 @@ export default class Spaces extends View {
+     openOverlay({ mod: "over9k-menu", kind: "popup", width: 240, height: 120, props: { tab: "selection", target: picked } });
+   }
+ 
++  // How a project's thread stands, or null for any other agent. Herdr knows first
++  // when one starts, and when one asks something in its own terminal.
++  standing(a) {
++    const kept = this.threadState[a?.address];
++    if (!kept) return null;
++    return a.status === "working" ? "working" : a.status === "blocked" ? "you" : kept.state;
++  }
++
+   // A spinner while working, a dot when done (or waiting on you); nothing when idle.
+   // `size`: the spinner's (a sub-row's is smaller).
++  // A project's thread: how it stands, as a ring (THREAD_MARKS).
+   mark(a, t, size = 12) {
++    const stands = this.standing(a);
++    if (stands && stands !== "working") return THREAD_MARKS[stands] ? svg(`mods/over9k/ring-${stands}.svg`).size(size).flex_none().text_color(THREAD_MARKS[stands].color(t)) : div();
++    if (stands) return svg("mods/workspace-chrome/spinner.svg").size(size).text_color(t.working).spin(900);
+     if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").size(size).text_color(t.working).spin(900);
+     if (a.status === "blocked") return div().size(7).rounded(4).bg(t.blocked);
+     if (a.status === "done") return div().size(7).rounded(4).bg(t.done ?? t.accent);
 diff --git a/over9k/omp-info.py b/over9k/omp-info.py
 new file mode 100644
 index 0000000..96341c8
@@ -683,6 +731,34 @@ index 0000000..96341c8
 +except OSError:
 +    pass
 +print(json.dumps(out))
+diff --git a/over9k/ring-done.svg b/over9k/ring-done.svg
+new file mode 100644
+index 0000000..2cd78bd
+--- /dev/null
++++ b/over9k/ring-done.svg
+@@ -0,0 +1 @@
++<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.4"/><path d="m7.8 12.4 2.9 2.9 5.5-6"/></svg>
+diff --git a/over9k/ring-failed.svg b/over9k/ring-failed.svg
+new file mode 100644
+index 0000000..5c0c4f2
+--- /dev/null
++++ b/over9k/ring-failed.svg
+@@ -0,0 +1 @@
++<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.4"/><path d="m8.8 8.8 6.4 6.4M15.2 8.8l-6.4 6.4"/></svg>
+diff --git a/over9k/ring-waiting.svg b/over9k/ring-waiting.svg
+new file mode 100644
+index 0000000..e5fe4ed
+--- /dev/null
++++ b/over9k/ring-waiting.svg
+@@ -0,0 +1 @@
++<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.4"/><path d="M9.3 8.8v6.4M14.7 8.8v6.4"/></svg>
+diff --git a/over9k/ring-you.svg b/over9k/ring-you.svg
+new file mode 100644
+index 0000000..fe9b312
+--- /dev/null
++++ b/over9k/ring-you.svg
+@@ -0,0 +1 @@
++<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" d="M12 1.4a10.6 10.6 0 1 0 0 21.2a10.6 10.6 0 1 0 0-21.2zM10.5 6h3v7.6h-3zM10.5 15.6h3v3h-3z"/></svg>
 diff --git a/over9k/subagents.sh b/over9k/subagents.sh
 index e2d6c29..45a2965 100644
 --- a/over9k/subagents.sh
