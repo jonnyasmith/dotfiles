@@ -7,8 +7,8 @@ import {
 	getAgentDir,
 } from "@oh-my-pi/pi-coding-agent";
 import { DEFAULT_MODEL, MODELS, modelLabel, resolveModel, sameModel } from "./models";
-import { chaseText, coordinatorPrompt, reportNotes, reportText, reviewText, statusText, threadContext, waitText } from "./prompts";
-import { type Project, ProjectStore, type Thread } from "./store";
+import { checkText, coordinatorPrompt, decideText, reportText, statusText, threadContext, threadLine, undecidedText } from "./prompts";
+import { line, type Project, ProjectStore, type Thread } from "./store";
 import { ThreadRunner } from "./threads";
 
 // Claude-style Projects: one long-lived coordinator conversation that starts
@@ -29,6 +29,8 @@ const TICK_MS = 2_000;
 const WIDGET_ROWS = 5;
 /** A run this fresh may continue at once, e.g. when the user stops it to correct it. */
 const SETTLE_MS = 3_000;
+/** A report may start the coordinator's next turn right after one ends. */
+const IDLE_MS = 5_000;
 const RESULT_MAX = 6_000;
 const STOPPED = "Stopped before it finished; message it to continue.";
 
@@ -49,7 +51,7 @@ const SUBCOMMANDS: Record<string, string> = {
 	new: "Create a project here: /project new <name>",
 	open: "Open a project: /project open [name]",
 	threads: "Browse threads, resolve or reopen them",
-	waits: "Have the coordinator check every thread: what waits, what needs you, what can close",
+	check: "Have the coordinator go through every thread: what waits, what needs you, what can close",
 	instructions: "Edit the brief every new thread starts with",
 	memory: "Edit the project memory index",
 	goal: "Set the one-line goal",
@@ -75,6 +77,7 @@ export default function (pi: ExtensionAPI) {
 	let runEnded = true;
 	/** The coordinator is in the middle of a turn. */
 	let busy = false;
+	let turnEnd = Date.now();
 	let savedTools: string[] | undefined;
 	let widgetText: string | undefined;
 	/** Threads already announced as needing the user. */
@@ -134,16 +137,13 @@ export default function (pi: ExtensionAPI) {
 		if (finished.length === 0) return;
 		const runs = Object.fromEntries(finished.map(item => [item.id, item.run ?? 0]));
 		// Marked before the report counts as delivered: if this omp dies in between,
-		// the note is chased instead of forgotten.
+		// the coordinator is asked again instead of never.
 		const ids = finished.map(item => item.id);
-		store.markNews(project.slug, ids);
+		const waiters = store.waiters(project.slug, ids).filter(item => !ids.includes(item.id));
+		store.oweNext(project.slug, ids, { waitingOn: undefined, needsUser: undefined });
+		store.oweNext(project.slug, waiters.map(item => item.id));
 		store.update(project.slug, { delivered: { ...project.delivered, ...runs } });
-		const waits = store.waits(project.slug);
-		const notes = reportNotes(
-			waits.filter(wait => ids.includes(wait.thread) || wait.on.some(id => ids.includes(id))),
-			finished.filter(item => item.state === "waiting" && !waits.some(wait => wait.thread === item.id)),
-		);
-		tell([...finished.map(reportText), notes].filter(part => part !== undefined).join("\n\n---\n\n"));
+		tell([...finished.map(reportText), decideText(finished, waiters)].join("\n\n---\n\n"));
 	};
 
 	const tell = (content: string): void => {
@@ -153,12 +153,13 @@ export default function (pi: ExtensionAPI) {
 		);
 	};
 
-	/** Brings back wait notes the coordinator did not settle. */
-	const chase = (project: Project): void => {
-		if (project.paused || busy) return;
-		if (store.takeUnseeded(project.slug)) return tell(reviewText(store, project));
-		const neglected = store.takeNeglected(project.slug);
-		if (neglected.length > 0) tell(chaseText(neglected));
+	/** Every thread that stopped gets a next step before the coordinator rests. */
+	const checkDecided = (project: Project): void => {
+		if (project.paused || busy || Date.now() - turnEnd < IDLE_MS) return;
+		const notes = store.takeUntracked(project.slug);
+		if (notes !== undefined) return tell(checkText(store, project, notes));
+		const undecided = store.takeUndecided(project.slug, turnEnd);
+		if (undecided.length > 0) tell(undecidedText(undecided));
 	};
 
 	const refresh = (ctx: ExtensionContext): void => {
@@ -166,7 +167,7 @@ export default function (pi: ExtensionAPI) {
 		const project = store.get(coordinating);
 		if (!project) return;
 		deliver(project);
-		chase(project);
+		checkDecided(project);
 		const { theme } = ctx.ui;
 		const groups = store.grouped(project.slug);
 		const waiting = groups.get("Needs you") ?? [];
@@ -174,7 +175,7 @@ export default function (pi: ExtensionAPI) {
 		const held = groups.get("Waiting on a thread") ?? [];
 
 		for (const item of waiting) {
-			if (!announced.has(item.id)) ctx.ui.notify(`${item.title} needs you: ${item.ask ?? item.summary ?? item.state}`, "warning");
+			if (!announced.has(item.id)) ctx.ui.notify(`${item.title} needs you: ${(item.needsUser ? item.next : undefined) ?? item.summary ?? item.state}`, "warning");
 		}
 		announced = new Set(waiting.map(item => item.id));
 
@@ -194,7 +195,7 @@ export default function (pi: ExtensionAPI) {
 				.slice(0, WIDGET_ROWS)
 				.map(({ item, mark }) => {
 					const model = item.model ? ` (${modelLabel(item.model)})` : "";
-					return `  ${mark} ${item.title}${theme.fg("dim", `${model}  ${item.ask ?? item.summary ?? ""}`)}`;
+					return `  ${mark} ${item.title}${theme.fg("dim", `${model}  ${(item.needsUser ? item.next : undefined) ?? item.summary ?? ""}`)}`;
 				}),
 		];
 		if (rows.length > WIDGET_ROWS) lines.push(theme.fg("dim", `  +${rows.length - WIDGET_ROWS} more: /project threads`));
@@ -211,7 +212,6 @@ export default function (pi: ExtensionAPI) {
 		if (toolName !== "write") return undefined;
 		const target = String(input.path ?? "");
 		if (/^local:/i.test(target)) return undefined;
-		if (path.resolve(cwd, target) === store.waitsFile(slug)) return "Wait notes are kept with project op wait and op clear.";
 		const relative = path.relative(store.dir(slug), path.resolve(cwd, target));
 		if (relative && !relative.startsWith("..") && !path.isAbsolute(relative)) return undefined;
 		return "The project coordinator writes only project files. Start a thread for anything else.";
@@ -293,7 +293,8 @@ export default function (pi: ExtensionAPI) {
 			pid: process.pid,
 			terminal: process.env.HC_TERMINAL_ID,
 			fork: undefined,
-			ask: undefined,
+			needsUser: undefined,
+			undecided: undefined,
 			summary: record.state === "failed" ? undefined : record.summary,
 			// Follows a /model switch the user made in the thread itself.
 			model: current && !(record.model && sameModel(record.model, current)) ? current : record.model,
@@ -313,7 +314,10 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_end", (event, ctx) => {
-		if (ctx.agent.kind === "main" && !event.willContinue) busy = false;
+		if (ctx.agent.kind === "main" && !event.willContinue) {
+			busy = false;
+			turnEnd = Date.now();
+		}
 		if (ctx.agent.kind !== "main" || !thread || event.willContinue) return;
 		runEnded = true;
 		const last = event.messages.findLast(message => message.role === "assistant");
@@ -338,18 +342,22 @@ export default function (pi: ExtensionAPI) {
 	// -----------------------------------------------------------------------
 
 	const parameters = type({
-		op: "'status' | 'start' | 'message' | 'remember' | 'forget' | 'report' | 'ask' | 'wait' | 'clear' | 'resolve' | 'reopen' | 'update'",
+		op: "'status' | 'start' | 'message' | 'remember' | 'forget' | 'report' | 'ask' | 'wait' | 'resolve' | 'reopen' | 'update'",
 		"threads?": type({
 			title: type("string").describe("short and specific"),
+			purpose: type("string").describe("what it is for, one short line"),
 			brief: type("string").describe("outcome, constraints, how it knows it is done"),
 			"folder?": type("string").describe("where to work; default the project folder"),
 			"model?": "string",
+			"next?": type("string").describe("what should follow once it delivers, one short line"),
 		}).array(),
-		"text?": type("string").describe("message, note, note to forget, wait note, what the user has to do, or report summary"),
+		"text?": type("string").describe("message, note, note to forget, or report summary"),
 		"state?": type("'review' | 'blocked' | 'waiting' | 'done'").describe(
 			"review: something to look at; blocked: needs an answer or decision; waiting: another thread has to deliver first, say which and what; done: nothing left",
 		),
-		"on?": type("string[]").describe("thread ids a wait note depends on"),
+		"on?": type("string[]").describe("ids of the threads it waits on"),
+		"next?": type("string").describe("what happens next with the thread, one short line; for ask, what the user has to do"),
+		"purpose?": type("string").describe("what the thread is for, one short line"),
 		"link?": type("string").describe("pull request URL, branch or file to look at"),
 		"thread?": type("string").describe("thread id"),
 		"model?": type("string").describe("opus, astra, neon or any omp model, optionally with :effort"),
@@ -368,10 +376,10 @@ export default function (pi: ExtensionAPI) {
 - remember / forget: add one note to project memory, or drop the notes containing \`text\`
 - report (threads only): \`state\` + one-line \`text\` + optional \`link\`, before your final message
 - resolve / reopen (coordinator only): \`thread\` is done with, or not after all
-- ask (coordinator only): mark \`thread\` as needing the user; \`text\` says what they have to do
-- wait (coordinator only): save the note on what \`thread\` waits for: \`on\` and \`text\`; replaces its earlier note
-- clear (coordinator only): drop the wait note of \`thread\`, and its mark as needing the user
-- update (coordinator only): change \`goal\`, \`instructions\` (replaces them all), \`model\` for new threads or \`maxThreads\` (0 = no limit)`,
+- wait (coordinator only): \`thread\` goes on when the threads in \`on\` have delivered; \`next\` says with what
+- ask (coordinator only): \`thread\` needs the user; \`next\` says what they have to do
+- update (coordinator only): change \`goal\`, \`instructions\` (replaces them all), \`model\` for new threads or \`maxThreads\` (0 = no limit); with \`thread\`, that thread's \`purpose\` or \`next\`
+A later message, wait, ask or resolve replaces a thread's next step.`,
 		parameters,
 		defaultInactive: true,
 		loadMode: "essential",
@@ -398,6 +406,8 @@ export default function (pi: ExtensionAPI) {
 					assertRoom(project, params.threads.length);
 					const requests = params.threads.map(item => ({
 						...item,
+						purpose: line(item.purpose, "purpose"),
+						next: item.next ? line(item.next, "next") : undefined,
 						model: item.model ? resolveModel(item.model, ctx) : undefined,
 					}));
 					const outcome = await runner.start(project, requests);
@@ -409,11 +419,12 @@ export default function (pi: ExtensionAPI) {
 					assertRunning(project);
 					if (!params.thread || !params.text) throw new Error("message needs thread and text.");
 					const model = params.model ? resolveModel(params.model, ctx) : undefined;
+					const next = params.next ? line(params.next, "next") : undefined;
+					// Before it is sent: from then on the thread writes its own record.
+					store.decide(slug, params.thread, { next });
 					await runner.message(project, params.thread, params.text, model);
 					refresh(ctx);
-					const note = store.waits(slug).find(item => item.thread === params.thread);
-					const reminder = note ? `\nIts wait note, to save again or clear if this changes it:\n${waitText(note)}` : "";
-					return say(`Sent. Its report arrives on its own.${reminder}`);
+					return say("Sent. Its report arrives on its own.");
 				}
 				case "remember":
 					store.remember(slug, params.text ?? "");
@@ -436,20 +447,22 @@ export default function (pi: ExtensionAPI) {
 				}
 				case "wait": {
 					coordinatorOnly();
-					const { thread: waiting, on = [], text } = params;
-					if (!waiting || !text?.trim() || on.length === 0) throw new Error("wait needs thread, on and text.");
-					const ids = store.threads(slug).map(item => item.id);
-					const unknown = on.filter(id => !ids.includes(id));
-					if (unknown.length > 0) throw new Error(`No thread ${unknown.join(", ")}. Threads: ${ids.join(", ")}`);
+					const { thread: waiting, on = [] } = params;
+					if (!waiting || !params.next || on.length === 0) throw new Error("wait needs thread, on and next.");
+					const all = store.threads(slug);
+					const unknown = [waiting, ...on].filter(id => !all.some(item => item.id === id));
+					if (unknown.length > 0) throw new Error(`No thread ${unknown.join(", ")}. Threads: ${all.map(item => item.id).join(", ")}`);
 					if (on.includes(waiting)) throw new Error("A thread cannot wait on itself.");
-					store.setWait(slug, waiting, on, text);
-					if (ids.includes(waiting)) store.settleAsk(slug, waiting);
-					const circle = store.waits(slug).filter(item => on.includes(item.thread) && item.on.includes(waiting));
+					store.decide(slug, waiting, { waitingOn: [...new Set(on)], next: line(params.next, "next") });
+					refresh(ctx);
+					const awaited = all.filter(item => on.includes(item.id));
+					const closed = awaited.filter(item => item.state === "resolved").map(item => item.id);
+					const circle = awaited.filter(item => item.state !== "working" && item.waitingOn?.includes(waiting)).map(item => item.id);
 					return say(
 						[
 							"Saved. It comes back with the next report from those threads.",
-							ids.includes(waiting) ? undefined : `There is no thread "${waiting}" yet, so this is for work you have still to start.`,
-							circle.length > 0 ? `They wait on each other: ${circle.map(item => item.thread).join(", ")}. One has to go first.` : undefined,
+							closed.length > 0 ? `Closed, so they deliver only if you message them: ${closed.join(", ")}.` : undefined,
+							circle.length > 0 ? `They wait on each other: ${circle.join(", ")}. One has to go first.` : undefined,
 						]
 							.filter(Boolean)
 							.join("\n"),
@@ -457,29 +470,25 @@ export default function (pi: ExtensionAPI) {
 				}
 				case "ask": {
 					coordinatorOnly();
-					const ask = params.text?.replace(/\s+/g, " ").trim();
-					if (!params.thread || !ask) throw new Error("ask needs thread and text.");
-					const target = store.thread(slug, params.thread);
-					if (!target) throw new Error(`No thread "${params.thread}".`);
-					if (target.state === "working" || target.state === "resolved") {
-						throw new Error(`${target.id} is ${target.state}. Ask the user here instead.`);
+					if (!params.thread || !params.next) throw new Error("ask needs thread and next.");
+					const state = store.thread(slug, params.thread)?.state;
+					if (state === "working" || state === "resolved") {
+						throw new Error(`${params.thread} is ${state}. Ask the user here instead.`);
 					}
-					store.patchThread(slug, target.id, { ask });
+					store.decide(slug, params.thread, { needsUser: true, next: line(params.next, "next") });
 					refresh(ctx);
 					return say("Marked as needing the user. Ask them in your reply too.");
 				}
-				case "clear": {
+				case "resolve": {
 					coordinatorOnly();
 					const id = params.thread ?? "";
-					const cleared = [store.clearWait(slug, id), store.settleAsk(slug, id)].includes(true);
+					await runner.resolve(project, id);
+					const waiters = store.waiters(slug, [id]);
+					store.oweNext(slug, waiters.map(item => item.id));
 					refresh(ctx);
-					return say(cleared ? "Cleared." : `Nothing to clear for "${id}".`);
+					if (waiters.length === 0) return say("Resolved.");
+					return say(`Resolved. These waited on it and need a new next step:\n${waiters.map(threadLine).join("\n")}`);
 				}
-				case "resolve":
-					coordinatorOnly();
-					await runner.resolve(project, params.thread ?? "");
-					refresh(ctx);
-					return say("Resolved.");
 				case "reopen":
 					coordinatorOnly();
 					if (!params.thread || !store.patchThread(slug, params.thread, { state: "idle" })) {
@@ -489,6 +498,13 @@ export default function (pi: ExtensionAPI) {
 					return say("Reopened.");
 				case "update": {
 					coordinatorOnly();
+					if (params.thread) {
+						const record: Partial<Thread> = {};
+						if (params.purpose) record.purpose = line(params.purpose, "purpose");
+						if (params.next) record.next = line(params.next, "next");
+						if (!store.patchThread(slug, params.thread, record)) throw new Error(`No thread "${params.thread}".`);
+						return say("Updated.");
+					}
 					if (params.instructions !== undefined) store.setInstructions(slug, params.instructions);
 					const patch: Partial<Project> = {};
 					if (params.model !== undefined) patch.model = resolveModel(params.model, ctx);
@@ -601,8 +617,8 @@ export default function (pi: ExtensionAPI) {
 		switch (command) {
 			case "threads":
 				return browse(slug, ctx);
-			case "waits":
-				return tell(reviewText(store, project));
+			case "check":
+				return tell(checkText(store, project));
 			case "instructions": {
 				const text = await ctx.ui.editor("Project instructions (new threads start with these)", store.instructions(slug));
 				if (text !== undefined) store.setInstructions(slug, text);

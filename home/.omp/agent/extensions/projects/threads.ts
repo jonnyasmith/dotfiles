@@ -7,7 +7,9 @@ import { type Project, type ProjectStore, pidAlive, type Thread } from "./store"
 
 export interface NewThread {
 	title: string;
+	purpose: string;
 	brief: string;
+	next?: string;
 	folder?: string;
 	model?: string;
 }
@@ -82,9 +84,7 @@ export class ThreadRunner {
 
 	async resolve(project: Project, id: string): Promise<void> {
 		await this.close(this.#get(project, id));
-		const thread = this.store.patchThread(project.slug, id, { state: "resolved", reported: undefined, ask: undefined });
-		this.store.clearWait(project.slug, id);
-		this.store.markNews(project.slug, [id]);
+		const thread = this.store.patchThread(project.slug, id, { state: "resolved", reported: undefined, needsUser: undefined, waitingOn: undefined, undecided: undefined });
 		// Nobody needs to hear how a thread that is finished with ended.
 		const { delivered } = this.store.get(project.slug) ?? project;
 		this.store.update(project.slug, { delivered: { ...delivered, [id]: thread?.run ?? 0 } });
@@ -117,6 +117,8 @@ export class ThreadRunner {
 		const thread: Thread = {
 			id,
 			title: request.title.trim(),
+			purpose: request.purpose,
+			next: request.next,
 			state: "working",
 			// Until the thread reports its own process, it lives or dies with this one.
 			pid: process.pid,
@@ -169,7 +171,9 @@ export class ThreadRunner {
 			pid: process.pid,
 			terminal: undefined,
 			reported: undefined,
-			ask: undefined,
+			needsUser: undefined,
+			waitingOn: undefined,
+			undecided: undefined,
 			// An old failure says nothing about the new attempt.
 			summary: thread.state === "failed" ? undefined : thread.summary,
 		});
