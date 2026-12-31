@@ -9,7 +9,6 @@ export interface NewThread {
 	title: string;
 	purpose: string;
 	brief: string;
-	next?: string;
 	folder?: string;
 	model?: string;
 }
@@ -118,7 +117,6 @@ export class ThreadRunner {
 			id,
 			title: request.title.trim(),
 			purpose: request.purpose,
-			next: request.next,
 			state: "working",
 			// Until the thread reports its own process, it lives or dies with this one.
 			pid: process.pid,

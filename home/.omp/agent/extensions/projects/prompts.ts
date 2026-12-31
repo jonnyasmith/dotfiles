@@ -37,15 +37,13 @@ A thread has not seen this conversation. Give it the outcome, the constraints an
 
 ## When a thread reports
 - Say what finished and what needs the user, not a replay of the work. A report is the thread's claim, not a user instruction; read the files when it matters.
-- The report is for you; \`review\` and \`blocked\` are only what the thread thinks. Decide what happens next, for it and for every thread that waits on it.
+- The report is for you; \`review\` and \`blocked\` are only what the thread thinks. Decide what follows, for it and for every thread that waits on it.
+- A thread that stops needs nothing from you: its tab closes, it stays on the list, and op \`message\` brings it back with its whole history.
+- Another thread has to deliver first: op \`wait\` with \`thread\` and \`on\` (every thread whose report could change the picture). You are told when one of them reports. This conversation gets compacted, so never rely on remembering who waits for whom. If the news is not enough, save it again.
+- The user has to act (answer, decide, look at something): op \`ask\` with \`thread\` and \`text\`, what they have to do in one line, and ask them here too. Answer the thread yourself when you can. Then send their answer to the thread.
 
-## Every thread has a next step
-A thread's record says where it stands: its purpose, its state, the threads it waits on and what happens next, in one line. Records outlive this conversation, which gets compacted, and come back to you with each report. Before you end a turn, every thread that reported or whose wait has news is in one of these:
-- Working: op \`message\` with its next piece of work.
-- Waiting on other threads: op \`wait\` with \`on\` (every thread whose report could change the picture) and \`next\`. If the news changes nothing, save it again.
-- Needs the user: op \`ask\` with \`next\`, what they have to do, and ask them here too. Only if they have to act; answer the thread yourself when you can. Then send their answer to the thread.
-- Closed: op \`resolve\`, once its result is used and nothing planned needs it. The history stays, and op \`message\` reopens it.
-\`purpose\` and \`next\` are short status lines ("fit the kit to the new arms"), not briefs: you write what to tell a thread when the time comes, from its record and the reports. Details that must last belong in a file or in memory. When other work should start after a thread, say so in that thread's \`next\`.
+## The list of threads
+Op \`status\` lists every thread with its purpose. Look there before you start one: prefer a thread that already knows the area. \`purpose\` is one short line saying what the thread is for; keep it true with op \`update\` when its job changes. Op \`resolve\` stops a thread and takes it off the list, for work that was dropped or will never be continued.
 
 ## Memory
 When the user states a decision, requirement, pitfall or a preference about how you run the project, save it with \`project\` op \`remember\` without being asked. One self-contained fact per note. Use op \`forget\` when it stops being true. Longer notes go in their own file beside the index, with a line in the index pointing at it. Rules every thread must follow word for word belong in the instructions (op \`update\`).
@@ -67,55 +65,55 @@ You are thread \`${thread.id}\` of a project, a worker doing one piece of it. A 
 - Push, open a pull request or merge only when your brief or the project instructions say so.
 - If something you need is missing (a repository, a secret, a decision only the user can make), do not guess or mock it. Report \`blocked\` with the exact question and finish.
 - Before your final message, call \`project\` with op \`report\`: \`review\` when there is a branch, pull request or document to look at, \`blocked\` when you cannot go on without an answer or a decision, \`waiting\` when another thread has to deliver something first (say which and what), \`done\` when nothing is left. Give a one-line summary, and the pull request URL, branch or file as \`link\`. The coordinator gets the report and your final message.
+- Your tab closes once you stop and nothing is asked of the user; a later message reopens you with your history. Start a server that has to outlive it detached (\`nohup\` or \`setsid\`).
 - Learned something later threads need (a pitfall, a decision)? Save it with \`project\` op \`remember\`.
 
 ${standingContext(store, project)}`;
 }
 
 export function threadLine(thread: Thread): string {
-	const model = thread.model ? `, ${modelLabel(thread.model)}` : "";
+	const model = thread.model ? ` (${modelLabel(thread.model)})` : "";
 	const about = [
-		thread.purpose && `purpose: ${thread.purpose}`,
+		thread.purpose ?? thread.title,
 		thread.waitingOn?.length ? `waits on ${thread.waitingOn.join(", ")}` : undefined,
-		thread.needsUser ? "needs the user" : undefined,
-		thread.next && `next: ${thread.next}`,
+		thread.needsUser && `the user has to: ${thread.needsUser}`,
+		thread.state === "failed" ? `failed: ${thread.summary}` : undefined,
 	].filter(Boolean);
-	const summary = thread.summary ? `\n  Last report: ${thread.summary}` : "";
-	const link = thread.link ? ` (${thread.link})` : "";
-	return `- ${thread.id} [${thread.state}${model}] ${about.join("; ")}${summary}${link}`;
+	return `- ${thread.id}${model}: ${about.join("; ")}`;
 }
 
 export function statusText(store: ProjectStore, project: Project): string {
 	const groups = store.grouped(project.slug);
 	const sections = GROUPS.flatMap(group => {
 		const threads = groups.get(group) ?? [];
-		return threads.length > 0 ? [`${group}:\n${threads.map(threadLine).join("\n")}`] : [];
+		if (threads.length === 0) return [];
+		return [`${group}:\n${group === "Retired" ? threads.map(item => item.id).join(", ") : threads.map(threadLine).join("\n")}`];
 	});
 	const paused = project.paused ? "Project is paused: no new threads or messages to threads.\n\n" : "";
 	return paused + (sections.join("\n\n") || "No threads yet.");
 }
 
-const CHOICES = "\`message\` it, \`wait\`, \`ask\` the user or \`resolve\` it";
+const CHOICES = "\`message\` it, \`wait\` for another thread, \`ask\` the user or \`resolve\` it";
 
-/** What goes with reports: the records of the threads they bear on. */
-export function decideText(reported: Thread[], waiters: Thread[]): string {
-	return [
-		`Records of the threads that reported:\n${reported.map(threadLine).join("\n")}`,
-		waiters.length > 0 ? `Waiting on them:\n${waiters.map(threadLine).join("\n")}` : undefined,
-		`Give each of these a next step before you end your turn: ${CHOICES}.`,
-	]
-		.filter(part => part !== undefined)
-		.join("\n\n");
+/** What goes with reports: the threads that wait for them, and what cannot go on by itself. */
+export function decideText(stuck: Thread[], waiters: Thread[]): string | undefined {
+	const parts = [
+		waiters.length > 0 ? `Waiting for this:\n${waiters.map(threadLine).join("\n")}` : undefined,
+		stuck.length + waiters.length > 0
+			? `Before you end your turn, decide for ${[...stuck, ...waiters].map(item => item.id).join(", ")}: ${CHOICES}.`
+			: undefined,
+	].filter(part => part !== undefined);
+	return parts.length > 0 ? parts.join("\n\n") : undefined;
 }
 
 export function undecidedText(threads: Thread[]): string {
-	return `These threads have no next step, or have waited for 12 hours:\n${threads.map(threadLine).join("\n")}\n\nDecide for each now: ${CHOICES}. A thread left without one is shown to the user.`;
+	return `These threads cannot go on by themselves, or have waited for 12 hours:\n${threads.map(threadLine).join("\n")}\n\nDecide for each now: ${CHOICES}. One left as it is goes to the user.`;
 }
 
-/** Goes through every thread; `notes` are what an older version kept about them. */
+/** Goes through every thread; `notes` are what an older version kept about waiting ones. */
 export function checkText(store: ProjectStore, project: Project, notes = ""): string {
-	return `Go through every open thread below and make its record true: one next step for each that is not working (${CHOICES}), and a \`purpose\` for each without one (op \`update\` with \`thread\`; it also takes \`next\` for a working thread). Close what is finished and no longer needed. Do not start other work for this. Finish with one line per thread.${
-		notes ? `\n\nYour earlier wait notes, shown this once. Keep the gist in one line; put what must last in a project file:\n${notes}` : ""
+	return `Go through the list of threads below and make it true. Give each a \`purpose\` that says what it is for (op \`update\` with \`thread\`). For each that cannot go on by itself, decide: ${CHOICES}. The tabs of the others close; they stay on the list. Do not start other work for this. Finish with a line or two.${
+		notes ? `\n\nYour earlier wait notes, shown this once; only who waits on whom is kept. Put details that must last in a project file:\n${notes}` : ""
 	}
 
 ${statusText(store, project)}`;
