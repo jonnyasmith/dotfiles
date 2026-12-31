@@ -1,18 +1,21 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-// Project state on disk, shared by the coordinator and its threads, which are
-// separate omp processes. Nothing is cached, each thread has its own file, and
-// every write is an atomic rename. Threads never write project.json.
+// Project state on disk, shared by separate omp processes. Nothing is cached and
+// every write is an atomic rename. Threads never write project.json or waits.json.
 //   <root>/<slug>/project.json
 //   <root>/<slug>/INSTRUCTIONS.md     standing brief, sent to every new thread
 //   <root>/<slug>/memory/MEMORY.md    index every thread starts with
 //   <root>/<slug>/files/              deliverables that belong to no repository
 //   <root>/<slug>/worktrees/<id>/     one checkout per thread and repository
 //   <root>/<slug>/threads/<id>.json
+//   <root>/<slug>/waits.json          the coordinator's notes on who waits for what
 
 export const INSTRUCTIONS_MAX = 16_000;
 const MEMORY_INJECT_MAX = 12_000;
+/** How long the coordinator has to deal with a note before it is asked about it. */
+const CHASE_MS = 60_000;
+const STALE_MS = 12 * 60 * 60 * 1000;
 const AUTO_RESOLVE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface Project {
@@ -34,7 +37,7 @@ export interface Project {
 	createdAt: number;
 }
 
-export type Reported = "review" | "blocked" | "done";
+export type Reported = "review" | "blocked" | "waiting" | "done";
 export type ThreadState = "working" | "idle" | "failed" | "resolved" | Reported;
 
 export interface Thread {
@@ -63,7 +66,30 @@ export interface Thread {
 	updatedAt: number;
 }
 
-export const GROUPS = ["Waiting on you", "Ready for review", "Working", "Idle", "Resolved"] as const;
+/** The coordinator's note on work that cannot go on until other threads deliver. */
+export interface Wait {
+	/** Thread that waits, or the title of work not started yet. */
+	thread: string;
+	/** Threads whose reports could change the picture. */
+	on: string[];
+	note: string;
+	since: number;
+	updatedAt: number;
+	/** Last news from a thread in `on` that the note does not take into account yet. */
+	dueAt?: number;
+	/** Threads that news came from. */
+	news?: string[];
+	chasedAt?: number;
+}
+
+export const GROUPS = [
+	"Waiting on you",
+	"Ready for review",
+	"Working",
+	"Waiting on a thread",
+	"Idle",
+	"Resolved",
+] as const;
 export type Group = (typeof GROUPS)[number];
 
 function readJson<T>(file: string): T | undefined {
@@ -120,6 +146,8 @@ export function groupOf(thread: Thread, now = Date.now()): Group {
 			return "Ready for review";
 		case "working":
 			return "Working";
+		case "waiting":
+			return "Waiting on a thread";
 		case "resolved":
 			return "Resolved";
 		default:
@@ -237,6 +265,69 @@ export class ProjectStore {
 			});
 		if (removed.length > 0) writeAtomic(this.memoryFile(slug), kept.join("\n"));
 		return removed;
+	}
+
+	waitsFile(slug: string): string {
+		return path.join(this.dir(slug), "waits.json");
+	}
+
+	waits(slug: string): Wait[] {
+		return readJson<Wait[]>(this.waitsFile(slug)) ?? [];
+	}
+
+	/** True once for a project from before wait notes; its coordinator still has them in its head. */
+	takeUnseeded(slug: string): boolean {
+		if (fs.existsSync(this.waitsFile(slug))) return false;
+		this.#saveWaits(slug, []);
+		return this.threads(slug).some(item => groupOf(item) !== "Resolved");
+	}
+
+	#saveWaits(slug: string, waits: Wait[]): void {
+		writeAtomic(this.waitsFile(slug), `${JSON.stringify(waits, null, "\t")}\n`);
+	}
+
+	/** Replaces the thread's note, which also settles any news it was due for. */
+	setWait(slug: string, thread: string, on: string[], note: string, now = Date.now()): void {
+		const waits = this.waits(slug);
+		const since = waits.find(item => item.thread === thread)?.since ?? now;
+		const next = { thread, on: [...new Set(on)], note: note.trim(), since, updatedAt: now };
+		this.#saveWaits(slug, [...waits.filter(item => item.thread !== thread), next]);
+	}
+
+	clearWait(slug: string, thread: string): boolean {
+		const waits = this.waits(slug);
+		const kept = waits.filter(item => item.thread !== thread);
+		if (kept.length < waits.length) this.#saveWaits(slug, kept);
+		return kept.length < waits.length;
+	}
+
+	/** Marks the notes that wait on any of `ids`; returns them. */
+	markNews(slug: string, ids: string[], now = Date.now()): Wait[] {
+		const touched: Wait[] = [];
+		const waits = this.waits(slug).map(item => {
+			const from = item.on.filter(id => ids.includes(id));
+			if (from.length === 0) return item;
+			const next = { ...item, dueAt: now, news: [...new Set([...(item.news ?? []), ...from])] };
+			touched.push(next);
+			return next;
+		});
+		if (touched.length > 0) this.#saveWaits(slug, waits);
+		return touched;
+	}
+
+	/** Notes left as they were after news, or untouched for long. Each is returned once per occasion. */
+	takeNeglected(slug: string, now = Date.now()): Wait[] {
+		const neglected = (item: Wait): boolean => {
+			const chased = item.chasedAt ?? 0;
+			if (item.dueAt !== undefined && item.dueAt > chased) return now - item.dueAt > CHASE_MS;
+			return now - Math.max(item.updatedAt, chased) > STALE_MS;
+		};
+		const waits = this.waits(slug);
+		const found = waits.filter(neglected);
+		if (found.length > 0) {
+			this.#saveWaits(slug, waits.map(item => (found.includes(item) ? { ...item, chasedAt: now } : item)));
+		}
+		return found;
 	}
 
 	#threadFile(slug: string, id: string): string {
