@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type { PurgedCopy } from "./worktrees";
 
 // Project state on disk, shared by separate omp processes. Nothing is cached and
 // every write is an atomic rename. Threads never write project.json.
@@ -76,6 +77,8 @@ export interface Thread {
 	fork?: string;
 	/** Unset until it first starts, so that a worktree begins from the work it waited for. */
 	cwd?: string;
+	/** Working copies /project purge removed; put back when it is next messaged. */
+	purged?: PurgedCopy[];
 	/** Where it was asked to work. */
 	folder?: string;
 	/** herdr-core terminal; it may have ended since. */

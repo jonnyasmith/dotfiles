@@ -10,6 +10,7 @@ import { DEFAULT_MODEL, MODELS, modelLabel, resolveModel, sameModel } from "./mo
 import { checkText, coordinatorPrompt, decideText, memoryText, reportText, statusText, threadContext, threadLine, undecidedText } from "./prompts";
 import { MEMORY_MAX, type Project, ProjectStore, purposeLine } from "./store";
 import { ThreadRunner } from "./threads";
+import { sizeText } from "./worktrees";
 
 // Claude-style Projects: one long-lived coordinator conversation that starts
 // and tracks threads. A thread is an omp session of its own in a herdr-core
@@ -57,6 +58,7 @@ const SUBCOMMANDS: Record<string, string> = {
 	goal: "Set the one-line goal",
 	folder: "Give threads another folder: /project folder <path>",
 	model: "Model new threads run on: /project model <opus|astra|neon|any>[:effort]",
+	purge: "Free disk space: remove working copies that hold nothing unsaved: /project purge [name]",
 	limit: "Cap threads working at once: /project limit <n|off>",
 	pause: "Stop running threads and block new ones",
 	resume: "Lift a pause",
@@ -645,6 +647,29 @@ export default function (pi: ExtensionAPI) {
 		refresh(ctx);
 	};
 
+	const purge = async (project: Project, ctx: ExtensionCommandContext) => {
+		ctx.ui.notify(`Looking at the working copies of ${project.name}…`, "info");
+		const copies = (await runner.worktrees.survey(project.slug)).sort((a, b) => b.kilobytes - a.kilobytes);
+		const total = (items: typeof copies) => sizeText(items.reduce((sum, item) => sum + item.kilobytes, 0));
+		const count = (items: typeof copies) => `${items.length} working ${items.length === 1 ? "copy" : "copies"}`;
+		const line = (item: (typeof copies)[number]) =>
+			`  ${sizeText(item.kilobytes)}  ${item.thread}/${path.basename(item.worktree)}${item.keep ? `: ${item.keep}` : ""}`;
+		const going = copies.filter(item => !item.keep);
+		const staying = copies.filter(item => item.keep);
+		const kept = staying.length > 0 ? `Staying (${total(staying)}):\n${staying.map(line).join("\n")}` : "";
+		if (going.length === 0) return ctx.ui.notify(`Nothing to remove.\n${kept}`.trim(), "info");
+		const question = `${going.map(line).join("\n")}\n\nBranches and conversations stay; messaging a thread puts its copy back.\n\n${kept}`;
+		if (!(await ctx.ui.confirm(`Remove ${count(going)}, ${total(going)}?`, question.trim()))) return;
+		const removed: typeof copies = [];
+		const problems: string[] = [];
+		for (const item of going) {
+			const problem = await runner.worktrees.remove(project.slug, item);
+			if (problem) problems.push(`${item.thread}: ${problem}`);
+			else removed.push(item);
+		}
+		ctx.ui.notify([`Removed ${count(removed)}, ${total(removed)}.`, ...problems].join("\n"), problems.length ? "warning" : "info");
+	};
+
 	const manage = async (command: string, args: string, project: Project, ctx: ExtensionCommandContext) => {
 		const { slug } = project;
 		switch (command) {
@@ -693,6 +718,8 @@ export default function (pi: ExtensionAPI) {
 				store.update(slug, { maxThreads: limit });
 				return ctx.ui.notify(limit ? `At most ${limit} threads at once` : "No thread limit", "info");
 			}
+			case "purge":
+				return purge(project, ctx);
 			case "pause":
 				await runner.stopWorking(store.update(slug, { paused: true }));
 				ctx.ui.notify("Paused: /project resume lifts it", "info");
@@ -736,6 +763,10 @@ export default function (pi: ExtensionAPI) {
 				if (command === "") return coordinating === undefined ? await open("", ctx) : await browse(coordinating, ctx);
 				if (!(command in SUBCOMMANDS)) {
 					return ctx.ui.notify(`Unknown: ${command}. Try ${Object.keys(SUBCOMMANDS).join(", ")}.`, "error");
+				}
+				if (command === "purge" && tail) {
+					const named = store.get(tail);
+					return named ? await purge(named, ctx) : ctx.ui.notify(`No project "${tail}".`, "error");
 				}
 				const project = coordinating === undefined ? undefined : store.get(coordinating);
 				if (!project) return ctx.ui.notify("Open a project first: /project open", "error");
