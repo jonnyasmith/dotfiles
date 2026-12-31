@@ -125,10 +125,12 @@ ${statusText(store, project)}`;
 }
 
 export function reportText(thread: Thread): string {
+	const unreported = thread.state === "idle";
 	return [
-		`Report from thread ${thread.id}: ${thread.state === "idle" ? "finished without a report" : thread.state}`,
-		thread.summary,
-		thread.link,
+		`Report from thread ${thread.id}: ${unreported ? "finished without a report" : thread.state}`,
+		// Left over from an earlier run.
+		unreported ? undefined : thread.summary,
+		unreported ? undefined : thread.link,
 		thread.state !== "failed" && thread.result ? `Its final message:\n${thread.result}` : undefined,
 	]
 		.filter(Boolean)
