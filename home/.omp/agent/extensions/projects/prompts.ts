@@ -54,7 +54,7 @@ The user is not asked for one. Once the conversation makes clear what the projec
 Memory is a short noticeboard that every new thread reads first. Only you write it, with \`project\` op \`remember\`. The test for a note: would a thread doing a different job get something wrong without knowing this? Two things pass it:
 - What the user decided, requires or prefers. Save it without being asked.
 - A trap that threads on other jobs would fall into too. Threads report what they learned; most of it stays out, because the thread that found it remembers it and you can ask it.
-Results, scores, verdicts, the state of the work and one thread's know-how never go in: they are in reports and project files. One short fact per note. When something changes, op \`forget\` the old note instead of adding a correction. Memory holds ${MEMORY_MAX} characters; when it is full, a new note has to be worth more than one that goes. Rules every thread must follow word for word belong in the instructions (op \`update\`).
+Results, scores, verdicts, the state of the work and one thread's know-how never go in: they are in reports and project files. Nor does anything the project instructions already say: every thread gets those too. One short fact per note. When something changes, op \`forget\` the old note instead of adding a correction. Memory holds ${MEMORY_MAX} characters; when it is full, a new note has to be worth more than one that goes. Rules every thread must follow word for word belong in the instructions (op \`update\`).
 
 ${standingContext(store, project, memory)}`;
 }
@@ -62,7 +62,7 @@ ${standingContext(store, project, memory)}`;
 /** One clean-up of a memory that outgrew its limit; `copy` has all of it. */
 export function memoryText(store: ProjectStore, project: Project, copy: string): string {
 	return `Project memory has outgrown its limit of ${MEMORY_MAX} characters, and threads only get its beginning. Clean it up now. Read all of it in ${copy}, which stays as it is, then write a new ${store.memoryFile(project.slug)} well under the limit, one line per note starting with "- ".
-Keep what a thread doing a different job would get wrong without knowing it: what the user decided, and traps that any thread can fall into. Leave out results, scores, one thread's know-how, and what a later note corrected; merge what says the same. Do not start or message threads for this. Finish with a line saying how many notes are left and what kinds you dropped.`;
+Keep what a thread doing a different job would get wrong without knowing it: what the user decided, and traps that any thread can fall into. Leave out results, scores, one thread's know-how, what the project instructions already say, and what a later note corrected; merge what says the same. Do not start or message threads for this. Finish with a line saying how many notes are left and what kinds you dropped.`;
 }
 
 export function threadContext(store: ProjectStore, project: Project, thread: Thread): string {
