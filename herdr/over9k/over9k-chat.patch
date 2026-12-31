@@ -1,0 +1,20 @@
+diff --git a/over9k-chat/claude-info.py b/over9k-chat/claude-info.py
+index fba3647..3249841 100644
+--- a/over9k-chat/claude-info.py
++++ b/over9k-chat/claude-info.py
+@@ -209,11 +209,11 @@ def model_name(mid):
+ 
+ 
+ def window(mid, used):
+-    # The context window: 1M for [1m] models and the 5 family on; 200k before.
+-    if mid and "[1m]" in mid:
+-        return 1_000_000
++    # The context window as Claude Code uses it: the 5 family (and [1m] models)
++    # can take 1M but auto-compact at 400k, so 400k is full; 200k before. Past
++    # 400k (auto-compact off), the 1M the model really has.
+     m = re.search(r"claude-[a-z]+-(\d+)", mid or "")
+-    w = 1_000_000 if m and int(m.group(1)) >= 5 else 200_000
++    w = 400_000 if (mid and "[1m]" in mid) or (m and int(m.group(1)) >= 5) else 200_000
+     return 1_000_000 if used > w else w
+ 
+ 

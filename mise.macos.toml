@@ -55,6 +55,10 @@ if command -v dotnet >/dev/null 2>&1; then
 fi
 '''
 
+[tasks."setup:over9k"]
+description = "Patch Over9k's Herdr mods (run again after an Over9k update)"
+run = '"$HOME/.dotfiles/herdr/over9k.sh" apply || true'
+
 # The `dev:*` bodies live in mise.toml, which Windows also loads; this pulls
 # them into the `setup:*` fan-out on the platforms that can run them.
 [tasks."setup:dev"]
