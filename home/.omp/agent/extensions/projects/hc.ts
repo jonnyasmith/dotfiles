@@ -53,6 +53,17 @@ export class Hc {
 		return (await this.#json(["get", own, "--json"])).labels?.["herdr.space"];
 	}
 
+	/** Names the project this terminal coordinates, so Herdr's sidebar lists its threads under it. */
+	async markCoordinator(slug: string | undefined): Promise<void> {
+		const own = process.env.HC_TERMINAL_ID;
+		if (!own) return;
+		try {
+			await this.#call(["label", own, `project.coordinator=${slug ?? ""}`]);
+		} catch {
+			// Only a sidebar label: the project works without it.
+		}
+	}
+
 	/** Starts omp from the template and types `text` into it. */
 	async launch({ cwd, labels, text }: Launch): Promise<{ address: string; problem?: string }> {
 		const flags = Object.entries(labels).flatMap(([key, value]) => ["--label", `${key}=${value}`]);
