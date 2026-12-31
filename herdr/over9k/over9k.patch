@@ -221,7 +221,7 @@ index 0000000..d64af29
 +
 +main()
 diff --git a/over9k/main.js b/over9k/main.js
-index d367078..887380c 100644
+index d367078..ce880dc 100644
 --- a/over9k/main.js
 +++ b/over9k/main.js
 @@ -152,6 +152,20 @@ const SSH_PROCS = `for p in $(pgrep -x 'ssh|mosh|mosh-client|tailscale|et'); do
@@ -454,12 +454,12 @@ index d367078..887380c 100644
        // Picked itself, or going with a picked space (its own) or folder row.
        const picked = this.sel.has(`p:${p.pane}`) || this.sel.has(`s:${space.id}`) || (key.startsWith("d:") && this.sel.has(key));
        // Expanded (over9k-options): an agent with info takes two lines, its name
-@@ -1180,29 +1287,44 @@ export default class Spaces extends View {
+@@ -1180,29 +1287,47 @@ export default class Spaces extends View {
          // terminal's is always the terminal's (not whatever it runs now, like sleep's).
          .child(h_flex().flex_none().gap(4).items_center()
            .child(h_flex().w(16).flex_none().justify_center()
-+            // A thread's: level with its branch, on the name's line, not between the two lines.
-+            .when(Boolean(thread && two), (el) => el.h(36).pb(12.5))
++            // A project's coordinator and threads: level with the name, not between the two lines.
++            .when(Boolean(two && (thread || this.threadsOf.has(p.terminal))), (el) => el.h(36).pb(12.5))
              .when(this.hoverTerm === p.pane, (el) => el.child(this.closeButton(`close-${p.terminal}`, t, () => closeAsk({ panes: [p.pane] }))))
              .when(this.hoverTerm !== p.pane && Boolean(a), (el) => el.child(this.mark(a, t))))
            .when(!a, (el) => el.child(svg("icons/shell.svg").size(14).flex_none().text_color(t.foreground)))
@@ -468,14 +468,15 @@ index d367078..887380c 100644
 +          // A project's thread has a branch of the tree in place of an icon, on the line
 +          // down from the coordinator's icon (the first one's reaches up to it).
 +          .when(Boolean(thread), (el) => {
-+            const h = two ? 36 : 26, mid = two ? 11 : 12, up = thread?.first ? 7 : 0;
++            const h = two ? 36 : 26, mid = two ? 11 : 12, up = thread?.up ?? 0;
 +            return el.child(div().relative().w(14).h(h).flex_none()
-+              .child(div().absolute().left(6.25).top(-up).w(1.5).h(up + (thread?.last ? mid + 1.5 : h)).bg(t.dim))
++              .child(div().absolute().left(6.25).top(-up).w(1.5).h(up + (thread?.last ? mid + 1.5 : h + 1)).bg(t.dim))
 +              .child(div().absolute().left(6.25).top(mid).w(10).h(1.5).bg(t.dim)));
 +          })
-+          .when(Boolean(a && prog?.icon && !thread), (el) => el.child(badge(prog.tint
++          .when(Boolean(a && prog?.icon && !thread), (el) => el.child(h_flex().flex_none().when(Boolean(two && this.threadsOf.has(p.terminal)), (x) => x.h(36).pb(12.5)).child(badge(prog.tint
              ? svg(prog.icon).size(14).flex_none().text_color(t.foreground)
-             : image(prog.icon).w(14).h(14).flex_none(), info?.family, t.chrome))))
+-            : image(prog.icon).w(14).h(14).flex_none(), info?.family, t.chrome))))
++            : image(prog.icon).w(14).h(14).flex_none(), info?.family, t.chrome)))))
          .child(v_flex().flex_1().min_w(0)
            .child(h_flex().min_w(0).gap(6).items_center()
              .child(div().min_w(0).truncate().text_size(12.5).text_color(idle ? t.muted : t.foreground)
@@ -498,14 +499,17 @@ index d367078..887380c 100644
 +      // Then a project's threads, unless folded; the tree's line goes on down past a thread's own.
 +      const threads = !thread && this.threadsOf.has(p.terminal) && !this.threadsFolded.has(this.threadsKey(p.terminal)) ? this.threadsOf.get(p.terminal) : [];
 +      const line = thread && !thread.last ? [indent + 31] : [];
-+      return [row, ...(a && this.subsOpen.has(a.address) ? this.subRows(a, p, t, indent, thread ? 24 : 0, line) : []),
-+        ...threads.flatMap((x, n) => build(x, { first: n === 0, last: n === threads.length - 1 }))];
++      // The first one's line reaches up to the coordinator's icon, unless rows of its own are between.
++      const subs = a && this.subsOpen.has(a.address) ? this.subRows(a, p, t, indent, thread ? 24 : 0, line) : [];
++      const up = subs.length ? 0 : two ? 13 : 4;
++      return [row, ...subs,
++        ...threads.flatMap((x, n) => build(x, { up: n === 0 ? up : 0, last: n === threads.length - 1 }))];
 +    };
 +    return list.filter(({ p }) => !nested.has(p.terminal)).flatMap((x) => build(x));
    }
  
    // Double-click: rename it, as the pane menu's Rename does (over9k-rename: an
-@@ -1618,7 +1740,7 @@ export default class Spaces extends View {
+@@ -1618,7 +1743,7 @@ export default class Spaces extends View {
        const sshed = this.sshedTo(k.address);
        const c = (where || sshed) && this.linkColor(k.address);
        // An agent's details as on any agent row: model, context, time.
@@ -514,7 +518,7 @@ index d367078..887380c 100644
        const raw = ka && (codex ? (codex.model ? codex : null) : isPi(ka) ? this.piInfo[ka.address] : this.info[ka.address]);
        const info = raw && this.withModel(raw, ka);
        // Herdr's start time when it gives one, else when first seen here.
-@@ -1654,7 +1776,7 @@ export default class Spaces extends View {
+@@ -1654,7 +1779,7 @@ export default class Spaces extends View {
          .child(agentIcon(a.program))
          .child(body(div().text_color(t.muted).child(x.desc || "Subagent"),
            [facts(now - x.at > 60 && "waiting", o.subModel && x.model && modelName(x.model), o.subEffort && effortName(x.effort),
