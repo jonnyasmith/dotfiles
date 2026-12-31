@@ -221,7 +221,7 @@ index 0000000..d64af29
 +
 +main()
 diff --git a/over9k/main.js b/over9k/main.js
-index d367078..c636cfa 100644
+index d367078..dcb9cbd 100644
 --- a/over9k/main.js
 +++ b/over9k/main.js
 @@ -152,6 +152,20 @@ const SSH_PROCS = `for p in $(pgrep -x 'ssh|mosh|mosh-client|tailscale|et'); do
@@ -385,7 +385,39 @@ index d367078..c636cfa 100644
        o.model && i.model ? div().child(i.model) : null,
        o.effort && i.effort ? h_flex().items_center().child(i.effort === "medium" ? "med" : i.effort)
          .when(Boolean(i.ultracode), (el) => el.child(div().text_color(MARK.ansi5).child("*"))) : null,
-@@ -1126,18 +1207,32 @@ export default class Spaces extends View {
+@@ -1061,7 +1142,7 @@ export default class Spaces extends View {
+       ...own.map((s) => ({ dir: trim(s.folder), key: s.id })),
+       ...this.projects.map((d) => ({ dir: d, key: own.find((s) => trim(s.folder) === d)?.id ?? own.find((s) => inside(s.folder, d))?.id ?? `d:${d}` })),
+     ];
+-    const groups = new Map();
++    const groups = new Map(), placed = [];
+     this.wantTops = new Set();
+     for (const p of ps) {
+       const mine = p.terminal && spaceOfTab.get(p.tab);
+@@ -1084,8 +1165,20 @@ export default class Spaces extends View {
+           key = `d:${this.tops.get(cwd) ?? cwd}`;
+         }
+       }
+-      if (!groups.has(key)) groups.set(key, []);
+-      groups.get(key).push({ p, space: mine, tab: mine.tabs.find((x) => x.id === p.tab) });
++      placed.push({ key, item: { p, space: mine, tab: mine.tabs.find((x) => x.id === p.tab) } });
++    }
++    // A project's threads each work in a worktree of their own: on this computer they
++    // list where its coordinator does instead, to go under it there (termRows).
++    const labels = new Map(terminals().filter((k) => k.state === "live" && !machineOf(k.address)).map((k) => [k.address, k.labels ?? {}]));
++    const heads = new Map();
++    for (const { key, item } of placed) {
++      const project = labels.get(item.p.terminal)?.["project.coordinator"];
++      if (project && !heads.has(project)) heads.set(project, key);
++    }
++    for (const { key, item } of placed) {
++      const k = heads.get(labels.get(item.p.terminal)?.project) ?? key;
++      if (!groups.has(k)) groups.set(k, []);
++      groups.get(k).push(item);
+     }
+     return groups;
+   }
+@@ -1126,18 +1219,32 @@ export default class Spaces extends View {
      const child = (term) => Boolean(live.get(term)?.parent && live.has(live.get(term).parent))
        // A subagent's or a process's live view (view()) too: its row is under the agent.
        || live.get(term)?.labels?.over9k === "view" || Object.values(this.viewers ?? {}).includes(term);
@@ -422,7 +454,7 @@ index d367078..c636cfa 100644
        // Picked itself, or going with a picked space (its own) or folder row.
        const picked = this.sel.has(`p:${p.pane}`) || this.sel.has(`s:${space.id}`) || (key.startsWith("d:") && this.sel.has(key));
        // Expanded (over9k-options): an agent with info takes two lines, its name
-@@ -1184,25 +1279,38 @@ export default class Spaces extends View {
+@@ -1184,25 +1291,38 @@ export default class Spaces extends View {
              .when(this.hoverTerm !== p.pane && Boolean(a), (el) => el.child(this.mark(a, t))))
            .when(!a, (el) => el.child(svg("icons/shell.svg").size(14).flex_none().text_color(t.foreground)))
            // On a model with a logo of its own (Qwen): that logo as a badge on its corner.
@@ -467,7 +499,7 @@ index d367078..c636cfa 100644
    }
  
    // Double-click: rename it, as the pane menu's Rename does (over9k-rename: an
-@@ -1618,7 +1726,7 @@ export default class Spaces extends View {
+@@ -1618,7 +1738,7 @@ export default class Spaces extends View {
        const sshed = this.sshedTo(k.address);
        const c = (where || sshed) && this.linkColor(k.address);
        // An agent's details as on any agent row: model, context, time.
@@ -476,7 +508,7 @@ index d367078..c636cfa 100644
        const raw = ka && (codex ? (codex.model ? codex : null) : isPi(ka) ? this.piInfo[ka.address] : this.info[ka.address]);
        const info = raw && this.withModel(raw, ka);
        // Herdr's start time when it gives one, else when first seen here.
-@@ -1654,7 +1762,7 @@ export default class Spaces extends View {
+@@ -1654,7 +1774,7 @@ export default class Spaces extends View {
          .child(agentIcon(a.program))
          .child(body(div().text_color(t.muted).child(x.desc || "Subagent"),
            [facts(now - x.at > 60 && "waiting", o.subModel && x.model && modelName(x.model), o.subEffort && effortName(x.effort),
