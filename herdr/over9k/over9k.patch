@@ -221,7 +221,7 @@ index 0000000..d64af29
 +
 +main()
 diff --git a/over9k/main.js b/over9k/main.js
-index d367078..3c59b90 100644
+index d367078..e22b321 100644
 --- a/over9k/main.js
 +++ b/over9k/main.js
 @@ -152,6 +152,20 @@ const SSH_PROCS = `for p in $(pgrep -x 'ssh|mosh|mosh-client|tailscale|et'); do
@@ -261,7 +261,7 @@ index d367078..3c59b90 100644
 +// Whose model an oh-my-pi session runs (it takes any): its logo, before the model's name.
 +const VENDORS = [
 +  { match: /^claude/i, icon: "icons/claude.svg", color: "#d97757" },
-+  { match: /^(gpt|codex|o\d)/i, icon: "icons/codex.svg" },
++  { match: /^(gpt|codex|o\d)/i, icon: "icons/codex.svg" }, // no color: drawn in its own (tinted, it's a plain square)
 +  { match: /^gemini/i, icon: "icons/gemini.svg", color: "#4e8df5" },
 +];
 +const vendorOf = (a, i) => (a?.program?.key === "omp" ? VENDORS.find((v) => v.match.test(i.id ?? "")) ?? null : null);
@@ -401,7 +401,7 @@ index d367078..3c59b90 100644
        this.tagWhere?.machine ? div().child(this.tagWhere.machine) : null,
 -      o.model && i.model ? div().child(i.model) : null,
 +      i.vendor || (o.model && i.model) ? h_flex().items_center().gap(4)
-+        .when(Boolean(i.vendor), (el) => el.child(svg(i.vendor?.icon ?? "").size(11).flex_none().text_color(i.vendor?.color ?? t.foreground)))
++        .when(Boolean(i.vendor), (el) => el.child(i.vendor.color ? svg(i.vendor.icon).size(11).flex_none().text_color(i.vendor.color) : image(i.vendor.icon).w(11).h(11).flex_none()))
 +        .when(Boolean(o.model && i.model), (el) => el.child(i.model)) : null,
        o.effort && i.effort ? h_flex().items_center().child(i.effort === "medium" ? "med" : i.effort)
          .when(Boolean(i.ultracode), (el) => el.child(div().text_color(MARK.ansi5).child("*"))) : null,
