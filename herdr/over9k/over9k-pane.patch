@@ -1,0 +1,28 @@
+diff --git a/over9k-pane/agent-name.js b/over9k-pane/agent-name.js
+index 6add840..c2839ce 100644
+--- a/over9k-pane/agent-name.js
++++ b/over9k-pane/agent-name.js
+@@ -35,12 +35,22 @@ export function sentenceCase(s) {
+   return words.map((w, i) => (i && CAPITALISED.test(w) ? w.toLowerCase() : w)).join(" ");
+ }
+ export function agentTask(a, cwd) {
+-  if (isCodex(a)) return codexTitle(a.title).task ?? "";
++  if (isCodex(a)) {
++    const c = codexTitle(a.title);
++    if (c.task != null) return c.task;
++    // Codex's own title, without tui.terminal_title: "<thread title> | <folder>"
++    // (a spinner first while it works; the thread's id until its first answer).
++    const parts = (a.title ?? "").split(" | ").map(clean)
++      .filter((p) => p && !/^[0-9a-f]{8}-[0-9a-f]{4}-/.test(p) && p.toLowerCase() !== "codex" && !(cwd && p === base(cwd)));
++    return parts.length > 1 ? parts.slice(0, -1).join(" | ") : (parts[0] ?? "");
++  }
+   let live = clean(a.title);
+   // "<app> - <name> - <folder>", or "<app> - <folder>" before it has a name.
+   const parts = live.split(" - "), app = parts[0].toLowerCase();
+   if (parts.length >= 2 && (parts[0].length <= 3 || app === a.program?.name?.toLowerCase() || app === a.program?.key))
+     live = parts.length >= 3 ? parts.slice(1, -1).join(" - ") : "";
++  // oh-my-pi: "π: <name>", with a spinner, ">" or "!" for the ":" in some terminals.
++  else live = clean(live.replace(/^π(?=[\s:>!]|$)/u, ""));
+   if (cwd && live === base(cwd)) return "";
+   // Herdr titles an untitled terminal by its address ("t14f"): no name either.
+   if (live === a.address || live === a.address?.split("/").pop()) return "";

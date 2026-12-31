@@ -83,6 +83,7 @@ mise.windows.toml   ─┘
 .miserc.toml        auto_env = true, which is what makes the above load
 home/               mirrors $HOME — every dotfile source
 desktop/            per-desktop settings: gnome.dconf, gtk.dconf, cosmic/
+herdr/              patches to the Over9k sidebar mods — see herdr/README.md
 docs/               the parts of each runbook a human must still do
 packages/           winget ids and VS Code extension ids
 bootstrap.sh        installs mise, then `mise bootstrap`

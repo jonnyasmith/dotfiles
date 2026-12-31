@@ -1,0 +1,100 @@
+diff --git a/over9k-usage/main.js b/over9k-usage/main.js
+index d8990b5..63efa3c 100644
+--- a/over9k-usage/main.js
++++ b/over9k-usage/main.js
+@@ -18,6 +18,8 @@
+ //                Antigravity's (over9k/antigravity/agy-statusline.sh, optional: README):
+ //                gemini-* and 3p-* (Claude and GPT) buckets, and the plan.
+ //   Codex        the last rate_limits in its newest session file.
++//   oh-my-pi     `omp usage` (OMP, below), if installed: Claude's and Codex's, live, and
++//                Google AI Ultra's monthly allowance, which then heads Gemini's row.
+ // Each is as fresh as that program's last run; a limit whose reset time has
+ // passed shows 0%. Limits belong to the account, not the computer: Gemini's come
+ // from whichever connected computer saved them last (REMOTE), when it's the same
+@@ -53,6 +55,11 @@ const CODEX = `f=$(ls -t "$HOME"/.codex/sessions/*/*/*/*.jsonl 2>/dev/null | hea
+ grep -o '"rate_limits":{.*' "$f" | tail -n 1 | sed 's/^"rate_limits"://' | jq -c '{plan: .plan_type, primary, secondary}' 2>/dev/null`;
+ const CLAUDE_PLAN = `jq -r '.oauthAccount.planDisplayName // empty' "$HOME/.claude.json" 2>/dev/null`;
+ const ACCOUNT = `grep -o '"accountUuid": *"[^"]*"' "$HOME/.claude.json" 2>/dev/null | head -n 1 | sed 's/.*"\\([^"]*\\)"$/\\1/'`;
++// oh-my-pi asks the vendors itself (`omp usage`, which keeps its own short cache), so its
++// Claude and Codex limits are current even when neither CLI has run. Account-wide
++// limits only: a model tier's own (Fable, Spark) isn't what the row shows.
++const OMP = `PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:$PATH"; command -v omp >/dev/null 2>&1 || exit 0
++omp usage --json 2>/dev/null | jq -c '[.. | objects | select(has("provider") and has("limits")) | {provider, limits: [.limits[] | select(.scope.tier == null and .amount.usedFraction != null and .window.resetsAt != null) | {id: .window.id, minutes: ((.window.durationMs // 0) / 60000), used: (.amount.usedFraction * 100), resets_at: (.window.resetsAt / 1000 | floor)}]}]'`;
+ // Another computer's saved limits, Claude account and plan, and Codex's limits, a
+ // line each (empty when missing).
+ const REMOTE = `u="$HOME/.cache/over9k/usage"; tr -d '\\n' 2>/dev/null < "$u/claude.json"; echo; tr -d '\\n' 2>/dev/null < "$u/antigravity.json"; echo
+@@ -132,6 +139,20 @@ export default class Usage extends View {
+         await cx.sleep(30000);
+       }
+     });
++    // On its own time: a slow vendor doesn't hold up the rest.
++    cx.spawn(async (cx) => {
++      for (;;) {
++        const seen = await exec("sh", ["-c", OMP]).then((r) => JSON.parse(r.stdout || "null")).catch(() => null);
++        if (seen) { this.omp = seen; this.build(); cx.notify(); }
++        await cx.sleep(120000);
++      }
++    });
++  }
++
++  // omp's reading of a vendor's limit of this length (minutes), or null.
++  ompLimit(provider, minutes) {
++    const x = this.omp?.find((r) => r.provider === provider)?.limits.find((l) => l.minutes === minutes);
++    return x ? { used_percentage: x.used, resets_at: x.resets_at } : null;
+   }
+ 
+   async load(cx) {
+@@ -162,7 +183,18 @@ export default class Usage extends View {
+     // A limit: label, used % (0 once it has reset), seconds to its reset.
+     const limit = (label, used, resetsAt) => resetsAt && resetsAt <= now ? { label, used: 0, left: null } : { label, used: Math.max(0, Math.min(100, used ?? 0)), left: resetsAt ? resetsAt - now : null };
+ 
+-    const { api, plan, account, codex } = this.mine;
++    const { api, plan, account } = this.mine;
++    const ompClaude = { five_hour: this.ompLimit("anthropic", 300), seven_day: this.ompLimit("anthropic", 10080) };
++    // Codex's session file, each window brought up to date by omp's reading of it.
++    const fresh = (w, minutes) => {
++      const x = this.ompLimit("openai-codex", minutes);
++      const best = further(w && { used_percentage: w.used_percent, resets_at: w.resets_at }, x);
++      return best && { window_minutes: minutes, used_percent: best.used_percentage, resets_at: best.resets_at };
++    };
++    const saved = this.mine.codex, spans = [saved?.primary, saved?.secondary].filter(Boolean);
++    for (const minutes of [300, 10080]) if (!spans.some((w) => w.window_minutes === minutes) && this.ompLimit("openai-codex", minutes)) spans.push({ window_minutes: minutes });
++    const [primary, secondary] = spans.map((w) => fresh(w.resets_at ? w : null, w.window_minutes));
++    const codex = primary ? { plan: saved?.plan, primary, secondary } : saved;
+     const sub = (x) => !x.api && !x.bedrock && (x.five_hour || x.seven_day);
+     // A Claude subscription's row, from every reading of its limits.
+     const claudeRow = (seen, more) => {
+@@ -177,7 +209,7 @@ export default class Usage extends View {
+     // This computer's account (none when it's billed by use): its own readings and theirs of it.
+     const own = api ? null : account;
+     if (api) out.push(api);
+-    else claudeRow([this.mine.claude && sub(this.mine.claude) ? this.mine.claude : null, ...theirs.filter((x) => own && x.account === own)].filter(Boolean), { plan: planName(plan) });
++    else claudeRow([this.mine.claude && sub(this.mine.claude) ? this.mine.claude : null, sub(ompClaude) ? ompClaude : null, ...theirs.filter((x) => own && x.account === own)].filter(Boolean), { plan: planName(plan) });
+     // Accounts only other computers are signed in to: a row each, naming where.
+     const others = new Map();
+     for (const x of theirs.filter((x) => !own || x.account !== own)) {
+@@ -196,10 +228,12 @@ export default class Usage extends View {
+       if (r) codexRow(r.codex, { key: `codex@${m}`, service: "codex", where: m });
+     }
+     const agy = this.newest(this.mine.agy?.quota ? this.mine.agy : null, "agy", (x) => x.quota && (!this.mine.agy?.plan || x.plan === this.mine.agy.plan));
+-    if (agy?.quota) {
+-      const q = agy.quota, at = agy.at ?? now;
++    const month = this.omp?.find((r) => r.provider === "google-ai-ultra")?.limits.find((l) => l.id === "monthly");
++    if (agy?.quota || month) {
++      const q = agy?.quota ?? {}, at = agy?.at ?? now;
+       const b = (key, label) => q[key] && limit(label, (1 - (q[key].remaining_fraction ?? 1)) * 100, q[key].reset_in_seconds != null ? at + q[key].reset_in_seconds : null);
+-      out.push({ key: "gemini", name: "Gemini", plan: planName(agy.plan), limits: [
++      out.push({ key: "gemini", name: "Gemini", plan: planName(agy?.plan) ?? "Ultra", lead: month && "Month", limits: [
++        month && limit("Month", month.used, month.resets_at),
+         b("gemini-5h", "5h"), b("gemini-weekly", "7d"), b("3p-5h", "5h 3rd party"), b("3p-weekly", "7d 3rd party"),
+       ].filter(Boolean) });
+     }
+@@ -265,7 +299,7 @@ export default class Usage extends View {
+   // The limit a service's row shows: the one picked for it, or else its fullest.
+   headline(s) {
+     if (!s.limits?.length) return null;
+-    return s.limits.find((l) => l.label === this.picked[s.key]) ?? s.limits.reduce((a, b) => (b.used > a.used ? b : a));
++    return s.limits.find((l) => l.label === this.picked[s.key]) ?? s.limits.find((l) => l.label === s.lead) ?? s.limits.reduce((a, b) => (b.used > a.used ? b : a));
+   }
+ 
+   // The tab a row billed by use is on: the one picked for it, or else the day.

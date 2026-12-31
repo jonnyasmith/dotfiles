@@ -1,0 +1,634 @@
+diff --git a/over9k/agent-name.js b/over9k/agent-name.js
+index 6add840..c2839ce 100644
+--- a/over9k/agent-name.js
++++ b/over9k/agent-name.js
+@@ -35,12 +35,22 @@ export function sentenceCase(s) {
+   return words.map((w, i) => (i && CAPITALISED.test(w) ? w.toLowerCase() : w)).join(" ");
+ }
+ export function agentTask(a, cwd) {
+-  if (isCodex(a)) return codexTitle(a.title).task ?? "";
++  if (isCodex(a)) {
++    const c = codexTitle(a.title);
++    if (c.task != null) return c.task;
++    // Codex's own title, without tui.terminal_title: "<thread title> | <folder>"
++    // (a spinner first while it works; the thread's id until its first answer).
++    const parts = (a.title ?? "").split(" | ").map(clean)
++      .filter((p) => p && !/^[0-9a-f]{8}-[0-9a-f]{4}-/.test(p) && p.toLowerCase() !== "codex" && !(cwd && p === base(cwd)));
++    return parts.length > 1 ? parts.slice(0, -1).join(" | ") : (parts[0] ?? "");
++  }
+   let live = clean(a.title);
+   // "<app> - <name> - <folder>", or "<app> - <folder>" before it has a name.
+   const parts = live.split(" - "), app = parts[0].toLowerCase();
+   if (parts.length >= 2 && (parts[0].length <= 3 || app === a.program?.name?.toLowerCase() || app === a.program?.key))
+     live = parts.length >= 3 ? parts.slice(1, -1).join(" - ") : "";
++  // oh-my-pi: "π: <name>", with a spinner, ">" or "!" for the ":" in some terminals.
++  else live = clean(live.replace(/^π(?=[\s:>!]|$)/u, ""));
+   if (cwd && live === base(cwd)) return "";
+   // Herdr titles an untitled terminal by its address ("t14f"): no name either.
+   if (live === a.address || live === a.address?.split("/").pop()) return "";
+diff --git a/over9k/claude-info.py b/over9k/claude-info.py
+index fba3647..3249841 100644
+--- a/over9k/claude-info.py
++++ b/over9k/claude-info.py
+@@ -209,11 +209,11 @@ def model_name(mid):
+ 
+ 
+ def window(mid, used):
+-    # The context window: 1M for [1m] models and the 5 family on; 200k before.
+-    if mid and "[1m]" in mid:
+-        return 1_000_000
++    # The context window as Claude Code uses it: the 5 family (and [1m] models)
++    # can take 1M but auto-compact at 400k, so 400k is full; 200k before. Past
++    # 400k (auto-compact off), the 1M the model really has.
+     m = re.search(r"claude-[a-z]+-(\d+)", mid or "")
+-    w = 1_000_000 if m and int(m.group(1)) >= 5 else 200_000
++    w = 400_000 if (mid and "[1m]" in mid) or (m and int(m.group(1)) >= 5) else 200_000
+     return 1_000_000 if used > w else w
+ 
+ 
+diff --git a/over9k/codex-info.py b/over9k/codex-info.py
+new file mode 100644
+index 0000000..d64af29
+--- /dev/null
++++ b/over9k/codex-info.py
+@@ -0,0 +1,168 @@
++#!/usr/bin/env python3
++# What the sidebar shows under each Codex agent, read from Codex's own files (no
++# terminal title involved), as claude-info.py does for Claude Code:
++#   hc get <terminal>              the Codex process (its pid) and its folder
++#   ~/.codex/state_<n>.sqlite      Codex's threads: each one's folder, when it was
++#                                  made and last changed, and its rollout file
++#   the rollout (.jsonl)           model and effort (the last turn_context), context
++#                                  (the last token_count, as Codex's own "Context N%
++#                                  used" counts it), when it last did anything
++# Codex shows other processes neither its open files nor its environment, so a
++# terminal's thread is found by folder and time: a thread belongs to the Codex
++# in that folder that started last before it was made (or that was started with
++# its id: codex resume <id>); a terminal's is the one of its threads that changed
++# last. Arguments: the Herdr terminals Codex runs in (here). Prints one JSON object
++# keyed by terminal. Python 3, standard library.
++import glob, json, os, re, sqlite3, subprocess, sys, time
++from datetime import datetime
++
++HOME = os.path.expanduser("~")
++CODEX = os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex")
++TAIL = 2 * 1024 * 1024
++BASELINE = 12000  # what Codex leaves out of its context percent (its instructions)
++UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
++
++
++def run(args):
++    try:
++        return subprocess.run(args, capture_output=True, text=True, timeout=5).stdout
++    except Exception:
++        return ""
++
++
++def started(pid):
++    # When the process started (seconds), or None.
++    try:
++        stat = open(f"/proc/{pid}/stat").read()
++        ticks = int(stat.rsplit(")", 1)[1].split()[19])
++        boot = next(int(l.split()[1]) for l in open("/proc/stat") if l.startswith("btime "))
++        return boot + ticks / os.sysconf("SC_CLK_TCK")
++    except FileNotFoundError:
++        pass
++    except Exception:
++        return None
++    out = run(["ps", "-o", "lstart=", "-p", str(pid)]).strip()
++    try:
++        return time.mktime(time.strptime(out, "%a %b %d %H:%M:%S %Y"))
++    except ValueError:
++        return None
++
++
++def command(pid):
++    try:
++        return open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")[0].decode()
++    except FileNotFoundError:
++        return run(["ps", "-o", "comm=", "-p", str(pid)]).strip()
++    except Exception:
++        return ""
++
++
++def codex_of(term):
++    # {pid, start, cwd, ids} for the Codex in this terminal: its own program, or
++    # the one in front of its shell.
++    try:
++        j = json.loads(run(["hc", "get", "--json", term]) or "{}")
++    except Exception:
++        return None
++    for pid in ((j.get("foreground") or {}).get("pid"), j.get("pid")):
++        if pid and re.match(r"codex($|[^-])", os.path.basename(command(pid))):
++            start = started(pid)
++            break
++    else:
++        start = (j.get("created_ms") or 0) / 1000 or None
++    if not start or not j.get("cwd"):
++        return None
++    return {"start": start, "cwd": os.path.realpath(j["cwd"]), "ids": set(UUID.findall(" ".join(j.get("argv") or [])))}
++
++
++def threads(since):
++    # Codex's top-level threads changed since then: [{id, cwd, made, changed, path}].
++    dbs = sorted(glob.glob(os.path.join(CODEX, "state_*.sqlite")), key=lambda p: int(re.sub(r"\D", "", os.path.basename(p)) or 0))
++    if not dbs:
++        return []
++    try:
++        db = sqlite3.connect(f"file:{dbs[-1]}?mode=ro", uri=True, timeout=1)
++        rows = db.execute("select id, cwd, created_at, updated_at, rollout_path from threads"
++                          " where updated_at >= ? and archived = 0 and agent_path is null and agent_role is null",
++                          (int(since) - 5,)).fetchall()
++        db.close()
++    except sqlite3.Error:
++        return []
++    return [{"id": r[0], "cwd": os.path.realpath(r[1]), "made": r[2], "changed": r[3], "path": r[4]} for r in rows]
++
++
++def seconds(ts):
++    try:
++        return int(datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp())
++    except Exception:
++        return None
++
++
++def model_name(mid):
++    # "gpt-6.3-astra" -> "GPT-6.3-Astra", as Codex's own title says it.
++    if not mid:
++        return None
++    return "-".join(p.upper() if p in ("gpt", "o") else p[:1].upper() + p[1:] if p[:1].isalpha() else p for p in mid.split("-"))
++
++
++def read(path):
++    with open(path, "rb") as f:
++        f.seek(0, 2)
++        size = f.tell()
++        f.seek(max(0, size - TAIL))
++        lines = f.read().split(b"\n")
++    if size > TAIL:
++        lines = lines[1:]
++    turn = usage = last = None
++    for raw in reversed(lines):
++        if turn and usage and last:
++            break
++        if not raw.strip():
++            continue
++        if last is None or (turn is None and b'"turn_context"' in raw) or (usage is None and b'"token_count"' in raw):
++            try:
++                j = json.loads(raw)
++            except Exception:
++                continue
++            last = last or seconds(j.get("timestamp") or "")
++            p = j.get("payload") or {}
++            if turn is None and j.get("type") == "turn_context":
++                turn = p
++            elif usage is None and p.get("type") == "token_count" and p.get("info"):
++                usage = p["info"]
++    mid = (turn or {}).get("model")
++    info = {"model": model_name(mid), "id": mid, "effort": (turn or {}).get("effort"), "agent": "codex",
++            "context": None, "lastAt": last, "cacheUntil": None, "rollout": path}
++    if usage:
++        used = (usage.get("last_token_usage") or {}).get("total_tokens") or 0
++        window = usage.get("model_context_window") or 0
++        if window > BASELINE:
++            info["context"] = max(0, min(100, round((used - BASELINE) * 100 / (window - BASELINE))))
++    return info
++
++
++def main():
++    codexes = {t: c for t in sys.argv[1:] if re.fullmatch(r"[A-Za-z0-9_.-]+", t) for c in [codex_of(t)] if c}
++    found = {}
++    if codexes:
++        owned = {t: [] for t in codexes}
++        for th in threads(min(c["start"] for c in codexes.values())):
++            mine = [t for t, c in codexes.items() if th["id"] in c["ids"]]
++            if not mine:
++                # The Codex in its folder that started last before the thread was made.
++                here = [(c["start"], t) for t, c in codexes.items() if c["cwd"] == th["cwd"] and c["start"] <= th["made"] + 5]
++                mine = [max(here)[1]] if here else []
++            for t in mine:
++                owned[t].append(th)
++        for t, ths in owned.items():
++            if not ths:
++                continue
++            th = max(ths, key=lambda x: x["changed"])
++            try:
++                found[t] = read(th["path"])
++            except OSError:
++                continue
++    json.dump(found, sys.stdout, separators=(",", ":"))
++
++
++main()
+diff --git a/over9k/main.js b/over9k/main.js
+index d367078..bfc9fb1 100644
+--- a/over9k/main.js
++++ b/over9k/main.js
+@@ -152,6 +152,11 @@ const SSH_PROCS = `for p in $(pgrep -x 'ssh|mosh|mosh-client|tailscale|et'); do
+   t=$(tr '\\0' '\\n' < /proc/$p/environ 2>/dev/null | sed -n 's/^HC_TERMINAL_ID=//p')
+   [ -n "$t" ] && printf '%s\\t%s\\t%s\\n' "$t" "$(readlink /proc/$p/cwd)" "$(tr '\\0' '\\t' < /proc/$p/cmdline)"
+ done`;
++// oh-my-pi projects (its /project extension): a coordinator (label project.coordinator)
++// and threads (label project), each an omp in a terminal of its own with no parent, so
++// they outlive it. What each thread last said of itself, a line each: terminal, state.
++const THREAD_STATES = `cat "$HOME"/.omp/agent/projects/*/threads/*.json 2>/dev/null | jq -r 'select(.terminal) | [.terminal, .state] | @tsv' 2>/dev/null`;
++const machineOf = (address) => (address.includes("/") ? address.split("/")[0] : null);
+ // The destination in a connection's words, and how: the first word that isn't
+ // an option (or an option's value); tailscale only counts as "tailscale ssh".
+ function sshDestination(args) {
+@@ -215,7 +220,7 @@ const LINK_COLORS = ["#5b8def", "#e3814f", "#3fae6a", "#d9649a", "#8b7cf6", "#22
+ // `icon`: BOT for an agent run in a terminal of its own (Herdr's: Codex, Pi,
+ // Claude), SUB (a smaller, round robot) for a Claude Code subagent, CPU for a
+ // process (a server, a build).
+-const BOT = "mods/over9k/bot.svg", SUB = "mods/over9k/subagent.svg", CPU = "mods/over9k/cpu.svg";
++const BOT = "mods/over9k/bot.svg", SUB = "mods/over9k/subagent.svg", CPU = "mods/over9k/cpu.svg", THREAD = "mods/over9k/thread.svg";
+ // A Claude Code session's scheduled prompt (CronCreate, /loop).
+ const CLOCK = "mods/over9k/clock.svg";
+ // A chip linking what an agent started with the space it works in: "out" on its
+@@ -378,6 +383,10 @@ export default class Spaces extends View {
+     this.wasWorking = {};
+     // Agents whose sub-agents are shown (folded by default).
+     try { this.subsOpen = new Set(JSON.parse(localStorage.getItem("agents.subsOpen") ?? "[]")); } catch { this.subsOpen = new Set(); }
++    // Projects whose threads are folded away (shown by default): "machine|project".
++    try { this.threadsFolded = new Set(JSON.parse(localStorage.getItem("agents.threadsFolded") ?? "[]")); } catch { this.threadsFolded = new Set(); }
++    this.threadState = {}; // a thread's terminal -> review, blocked, ...
++    this.threadsOf = new Map(); // a coordinator's terminal -> its threads' rows (termRows)
+     // The filter at the top (filterBar): null shows everything, else only agents
+     // in that state (FILTERS) and the spaces they're in.
+     try { this.filter = localStorage.getItem("agents.filter") || null; } catch { this.filter = null; }
+@@ -699,11 +708,25 @@ export default class Spaces extends View {
+           const r = await (m ? exec("python3", ["-c", script], { on: m }) : python(["-c", script])).catch(() => null);
+           try { into[key] = JSON.parse(r?.stdout || "{}"); } catch { into[key] = {}; }
+         }
++        // Codex's the same way: codex-info.py on each computer that runs one, from
++        // Codex's own files (its title only says if tui.terminal_title is set), given
++        // the terminals Codex runs in there.
++        this.xiScript ??= await readTextFile(`${appHome()}/mods/over9k/codex-info.py`).catch(() => null);
++        const xi = {}, codexOn = {};
++        for (const a of [...listed, ...kids].filter((x) => isCodex(x) || /^codex/.test(x.agent ?? ""))) {
++          const [m, t] = a.address.includes("/") ? a.address.split("/") : [null, a.address];
++          if (m && !this.machines.some((x) => x.name === m && x.state === "connected")) continue;
++          (codexOn[m ?? ""] ??= []).push(t);
++        }
++        for (const [key, ts] of Object.entries(this.xiScript ? codexOn : {})) {
++          const r = await (key ? exec("python3", ["-c", this.xiScript, ...ts], { on: key }) : python(["-c", this.xiScript, ...ts])).catch(() => null);
++          try { xi[key] = JSON.parse(r?.stdout || "{}"); } catch { xi[key] = {}; }
++        }
+         for (const a of [...listed, ...kids]) {
+           const [m, t] = a.address.includes("/") ? a.address.split("/") : [null, a.address];
+           if (m && !(this.remote[m]?.home && this.machines.some((x) => x.name === m && x.state === "connected"))) continue;
+           try {
+-            const found = ci[m ?? ""]?.[t];
++            const found = ci[m ?? ""]?.[t] ?? xi[m ?? ""]?.[t];
+             const agy = ai[m ?? ""]?.[t];
+             // Antigravity: what its status line saved, if it's on, adds the context
+             // (agy's files don't have it readably); the rest from agy-info.py wins.
+@@ -720,6 +743,19 @@ export default class Spaces extends View {
+             }
+           } catch {}
+         }
++        // oh-my-pi sessions that haven't reported their own (started before its
++        // over9k-info.ts extension was installed): omp-info.py, from omp's files.
++        this.oiScript ??= await readTextFile(`${appHome()}/mods/over9k/omp-info.py`).catch(() => null);
++        const ompOn = {};
++        for (const k of terminals().filter((k) => k.state === "live" && k.program?.key === "omp" && !info[k.address])) {
++          const m = machineOf(k.address);
++          if (m && !this.machines.some((x) => x.name === m && x.state === "connected")) continue;
++          (ompOn[m ?? ""] ??= []).push(m ? k.address.slice(m.length + 1) : k.address);
++        }
++        for (const [m, ts] of Object.entries(this.oiScript ? ompOn : {})) {
++          const r = await (m ? exec("python3", ["-c", this.oiScript, ...ts], { on: m }) : python(["-c", this.oiScript, ...ts])).catch(() => null);
++          try { for (const [term, i] of Object.entries(JSON.parse(r?.stdout || "{}"))) info[m ? `${m}/${term}` : term] = i; } catch {}
++        }
+         await this.syncHelpers();
+         const ssh = await this.findSsh();
+         // Claude Code's subagents, per agent: from its transcript's folder (subagents.sh).
+@@ -809,6 +845,13 @@ export default class Spaces extends View {
+           for (const k of Object.keys(this.lastWork)) if (!live.has(k)) delete this.lastWork[k];
+           localStorage.setItem("agents.lastWork", JSON.stringify(this.lastWork));
+         }
++        // How each project thread stands, from its project's files, on each computer with one.
++        const states = {};
++        for (const m of new Set(terminals().filter((k) => k.state === "live" && k.labels?.project).map((k) => machineOf(k.address)))) {
++          const r = await exec("sh", ["-c", THREAD_STATES], m ? { on: m } : {}).catch(() => null);
++          for (const l of (r?.stdout ?? "").split("\n").filter(Boolean)) { const [term, state] = l.split("\t"); states[m ? `${m}/${term}` : term] = state; }
++        }
++        if (JSON.stringify(states) !== JSON.stringify(this.threadState)) { this.threadState = states; cx.notify(); }
+         // Pi's model, thinking level and context: its footer, per terminal.
+         const pi = {};
+         for (const a of agents()) {
+@@ -879,7 +922,7 @@ export default class Spaces extends View {
+       } catch {}
+       // The agents on a model this server holds, by the names the rows show.
+       const users = agents().filter((a) => {
+-        const raw = isCodex(a) ? codexTitle(a.title) : isPi(a) ? this.piInfo[a.address] : this.info[a.address];
++        const raw = isCodex(a) ? (this.info[a.address] ?? codexTitle(a.title)) : isPi(a) ? this.piInfo[a.address] : this.info[a.address];
+         return raw && (this.models[raw.id] ?? this.models[raw.model])?.port === port;
+       }).map((a) => agentTask(a, this.frame?.ps.find((p) => p.terminal === a.address)?.cwd) || appName(a) || a.address);
+       openOverlay({ mod: "over9k-server-stop", kind: "dialog", width: 400, height: 170, props: { name, port, pid, stop, agents: users } });
+@@ -944,6 +987,33 @@ export default class Spaces extends View {
+         .child(chevron()));
+   }
+ 
++  // A project's coordinator: how many threads it has; a click shows or hides them.
++  threadsKey(terminal) {
++    return `${machineOf(terminal) ?? ""}|${(this.frame.terms ?? []).find((k) => k.address === terminal)?.labels?.["project.coordinator"]}`;
++  }
++
++  threadsChip(p, t) {
++    const key = this.threadsKey(p.terminal), fg = t.foreground;
++    const wash = (a) => (/^#[0-9a-f]{6}$/i.test(fg) ? fg + a : t.raised);
++    return div().id(`threads-${p.terminal}`).flex_none()
++      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
++      .on_click((_e, cx) => {
++        cx.stop_propagation();
++        this.threadsFolded.has(key) ? this.threadsFolded.delete(key) : this.threadsFolded.add(key);
++        localStorage.setItem("agents.threadsFolded", JSON.stringify([...this.threadsFolded]));
++        cx.notify();
++      })
++      .child(h_flex().h(16).px(4).gap(3).items_center().rounded(4).text_size(10.5).text_color(fg).bg(wash(this.hoverTerm === p.pane ? "29" : "1a"))
++        .child(svg(THREAD).size(10).flex_none()).child(String(this.threadsOf.get(p.terminal).length))
++        .child(svg(`mods/workspace-chrome/chevron-${this.threadsFolded.has(key) ? "right" : "down"}.svg`).size(8)));
++  }
++
++  // What a thread wants of you, once it has stopped working: review, blocked, failed.
++  threadNote(a, t) {
++    const state = a && a.status !== "working" ? this.threadState[a.address] : null;
++    return ["review", "blocked", "failed"].includes(state) ? div().text_color(state === "review" ? t.ansi4 : t.ansi1).child(state) : null;
++  }
++
+   // An agent row's details and its subagents chip. `withChip` false: the row
+   // shows the chip elsewhere (expanded, at its end).
+   // What goes at the end of an agent row: its link chip when it also works on
+@@ -952,6 +1022,7 @@ export default class Spaces extends View {
+   endChips(a, p, t) {
+     const to = this.sshedTo(p.terminal, "self");
+     const els = [
++      this.threadsOf.has(p.terminal) && this.threadsChip(p, t),
+       to && linkChip(t, `ssh-${p.terminal}`, { dir: "out", icon: a ? BOT : CPU, color: this.linkColor(p.terminal), to }),
+       a && this.subCount(a) > 0 && this.subsChip(a, p, t),
+     ].filter(Boolean);
+@@ -972,6 +1043,7 @@ export default class Spaces extends View {
+       // space's colour, and the computer when it's another.
+       this.tagWhere ? div().text_color(this.tagWhere.color ?? t.dim).child(this.tagWhere.folder) : null,
+       this.tagWhere?.machine ? div().child(this.tagWhere.machine) : null,
++      i.note ?? null,
+       o.model && i.model ? div().child(i.model) : null,
+       o.effort && i.effort ? h_flex().items_center().child(i.effort === "medium" ? "med" : i.effort)
+         .when(Boolean(i.ultracode), (el) => el.child(div().text_color(MARK.ansi5).child("*"))) : null,
+@@ -1126,18 +1198,32 @@ export default class Spaces extends View {
+     const child = (term) => Boolean(live.get(term)?.parent && live.has(live.get(term).parent))
+       // A subagent's or a process's live view (view()) too: its row is under the agent.
+       || live.get(term)?.labels?.over9k === "view" || Object.values(this.viewers ?? {}).includes(term);
+-    return (this.frame.groups.get(key) ?? []).filter(({ p }) => this.passes(byPane.get(p.pane)) && !child(p.terminal) && (!this.onlyPane || p.pane === this.onlyPane)).flatMap(({ p, space, tab }) => {
++    const list = (this.frame.groups.get(key) ?? []).filter(({ p }) => this.passes(byPane.get(p.pane)) && !child(p.terminal) && (!this.onlyPane || p.pane === this.onlyPane));
++    // A project's threads go under its coordinator when that's listed here too; else
++    // (closed, filtered out, in another space) they stay rows of their own.
++    const nested = new Set();
++    for (const { p: c } of list) {
++      this.threadsOf.delete(c.terminal);
++      const project = byPane.get(c.pane) && live.get(c.terminal)?.labels?.["project.coordinator"];
++      const own = project ? list.filter(({ p }) => p.terminal !== c.terminal && !nested.has(p.terminal) && live.get(p.terminal)?.labels?.project === project && machineOf(p.terminal) === machineOf(c.terminal)) : [];
++      if (own.length) { this.threadsOf.set(c.terminal, own); own.forEach(({ p }) => nested.add(p.terminal)); }
++    }
++    // `thread`: this row is one, under its coordinator; `last` of them or not.
++    const build = ({ p, space, tab }, thread = null) => {
+       this.vis.push(`p:${p.pane}`);
+       const a = byPane.get(p.pane);
+       const idle = !a || a.status === "idle" || a.status === "done";
+       // Claude Code's status line writes its info to a file; Codex's is in its title.
+-      const codex = a && isCodex(a) ? codexTitle(a.title) : null;
++      const codex = a && isCodex(a) ? (this.info[a.address] ?? codexTitle(a.title)) : null;
+       const raw = a && (codex ? (codex.model ? codex : null) : isPi(a) ? this.piInfo[a.address] : this.info[a.address]);
+-      const info = raw && { ...this.withModel(raw, a), since: a.status !== "working" ? this.since(a, raw) : null };
++      const note = live.get(p.terminal)?.labels?.project ? this.threadNote(a, t) : null;
++      const info = raw && { ...this.withModel(raw, a), since: a.status !== "working" ? this.since(a, raw) : null, note };
+       // Two lines (name, then details): expanded, or listed by state (agentSections:
+       // its folder leads the second line, then the details).
+-      const opt = this.frame.options, two = Boolean(this.tagWhere) || (info && opt.layout === "expanded");
++      const opt = this.frame.options, two = Boolean(this.tagWhere) || ((info || note) && opt.layout === "expanded");
+       const prog = (a ?? p).program;
++      // A thread goes by its title in the project, unless someone named its tab.
++      const threadName = thread && a && agentName(a, tab, p.cwd) !== tab?.name ? live.get(p.terminal)?.labels?.task : null;
+       // Picked itself, or going with a picked space (its own) or folder row.
+       const picked = this.sel.has(`p:${p.pane}`) || this.sel.has(`s:${space.id}`) || (key.startsWith("d:") && this.sel.has(key));
+       // Expanded (over9k-options): an agent with info takes two lines, its name
+@@ -1184,25 +1270,36 @@ export default class Spaces extends View {
+             .when(this.hoverTerm !== p.pane && Boolean(a), (el) => el.child(this.mark(a, t))))
+           .when(!a, (el) => el.child(svg("icons/shell.svg").size(14).flex_none().text_color(t.foreground)))
+           // On a model with a logo of its own (Qwen): that logo as a badge on its corner.
+-          .when(Boolean(a && prog?.icon), (el) => el.child(badge(prog.tint
++          // A project's thread has no icon of its own: a branch of the tree instead (below).
++          .when(Boolean(thread), (el) => el.child(div().w(14).flex_none()))
++          .when(Boolean(a && prog?.icon && !thread), (el) => el.child(badge(prog.tint
+             ? svg(prog.icon).size(14).flex_none().text_color(t.foreground)
+             : image(prog.icon).w(14).h(14).flex_none(), info?.family, t.chrome))))
++        // Its branch, from the line under the coordinator's name to this one's name.
++        .when(Boolean(thread), (el) => el.child(div().relative().w(10).h(two ? 36 : 26).flex_none()
++          .child(div().absolute().left(2).top(0).w(1.5).h(thread?.last ? (two ? 12 : 13) : (two ? 36 : 26)).bg(t.dim))
++          .child(div().absolute().left(2).top(two ? 11 : 12).w(8).h(1.5).bg(t.dim))))
+         .child(v_flex().flex_1().min_w(0)
+           .child(h_flex().min_w(0).gap(6).items_center()
+             .child(div().min_w(0).truncate().text_size(12.5).text_color(idle ? t.muted : t.foreground)
+               .when(Boolean(two), (el) => el.line_height("15px"))
+-              .child(a ? agentName(a, tab, p.cwd) : this.termName(p, tab, key)))
++              .child(threadName ?? (a ? agentName(a, tab, p.cwd) : this.termName(p, tab, key))))
+             // Its link and count chips: after its details (infoLine) on one line; on
+             // two (expanded) or with no details, here on the name's line, at its end,
+             // so the line under has the whole width.
+-            .when(!info || two, (el) => el.when(Boolean(two), (x) => x.child(div().flex_1())).children([this.endChips(a, p, t)].filter(Boolean))))
++            .when(!info || two, (el) => el.when(Boolean(two) || this.threadsOf.has(p.terminal), (x) => x.child(div().flex_1())).children([this.endChips(a, p, t)].filter(Boolean))))
+           .when(Boolean(two), (el) => el.overflow_hidden().child(info ? this.agentDetails(info, t, a, p, opt, false).line_height("13px")
+             : h_flex().min_w(0).items_center().text_size(11).line_height("13px").text_color(t.dim)
+-              .children(dotted([div().text_color(this.tagWhere?.color ?? t.dim).child(this.tagWhere?.folder ?? ""), this.tagWhere?.machine && div().child(this.tagWhere.machine)].filter(Boolean))))))
++              .children(dotted([this.tagWhere && div().text_color(this.tagWhere.color ?? t.dim).child(this.tagWhere.folder ?? ""), note, this.tagWhere?.machine && div().child(this.tagWhere.machine)].filter(Boolean))))))
+         .when(Boolean(info) && !two, (el) => el.child(this.agentDetails(info, t, a, p, opt)));
+       // Its sub-agents nested under it (subRows), unless folded.
+-      return [row, ...(a && this.subsOpen.has(a.address) ? this.subRows(a, p, t, indent) : [])];
+-    });
++      // Then a project's threads, unless folded; the tree's line goes on down past a thread's own.
++      const threads = !thread && this.threadsOf.has(p.terminal) && !this.threadsFolded.has(this.threadsKey(p.terminal)) ? this.threadsOf.get(p.terminal) : [];
++      const line = thread && !thread.last ? [indent + 48.75] : [];
++      return [row, ...(a && this.subsOpen.has(a.address) ? this.subRows(a, p, t, indent, thread ? 42 : 0, line) : []),
++        ...threads.flatMap((x, n) => build(x, { last: n === threads.length - 1 }))];
++    };
++    return list.filter(({ p }) => !nested.has(p.terminal)).flatMap((x) => build(x));
+   }
+ 
+   // Double-click: rename it, as the pane menu's Rename does (over9k-rename: an
+@@ -1618,7 +1715,7 @@ export default class Spaces extends View {
+       const sshed = this.sshedTo(k.address);
+       const c = (where || sshed) && this.linkColor(k.address);
+       // An agent's details as on any agent row: model, context, time.
+-      const codex = ka && isCodex(ka) ? codexTitle(ka.title) : null;
++      const codex = ka && isCodex(ka) ? (this.info[ka.address] ?? codexTitle(ka.title)) : null;
+       const raw = ka && (codex ? (codex.model ? codex : null) : isPi(ka) ? this.piInfo[ka.address] : this.info[ka.address]);
+       const info = raw && this.withModel(raw, ka);
+       // Herdr's start time when it gives one, else when first seen here.
+@@ -1654,7 +1751,7 @@ export default class Spaces extends View {
+         .child(agentIcon(a.program))
+         .child(body(div().text_color(t.muted).child(x.desc || "Subagent"),
+           [facts(now - x.at > 60 && "waiting", o.subModel && x.model && modelName(x.model), o.subEffort && effortName(x.effort),
+-            x.type && x.type.toLowerCase() !== "general-purpose" && x.type.toLowerCase(), o.subContext && x.tokens > 0 && tokensK(x.tokens), o.subTime && x.start && ranFor(now - x.start)),
++            x.type && x.type.toLowerCase() !== "general-purpose" && x.type.toLowerCase(), o.subContext && x.tokens > 0 && ctx(x.tokens * 100 / (x.window || 200000)), o.subTime && x.start && ranFor(now - x.start)),
+             sshed && linkChip(t, `sub-chip-${a.address}-${x.id}`, { dir: "out", icon: SUB, color: c, to: sshed })].filter(Boolean)));
+     };
+ 
+diff --git a/over9k/omp-info.py b/over9k/omp-info.py
+new file mode 100644
+index 0000000..96341c8
+--- /dev/null
++++ b/over9k/omp-info.py
+@@ -0,0 +1,127 @@
++#!/usr/bin/env python3
++# Model, effort and context of each oh-my-pi that hasn't reported them itself (its
++# over9k-info.ts extension does; a session from before it was installed doesn't), from
++# omp's own files. Arguments: the Herdr terminals omp runs in (here). Prints one JSON
++# object keyed by terminal, in the extension's format. Python 3, standard library.
++#   hc get <terminal>               omp's pid, so its tty
++#   ~/.omp/agent/terminal-sessions/ the session file each tty is on (its second line)
++#   the session (.jsonl)            the last reply's model and tokens, the last effort
++# The context percent counts towards the point where omp compacts that model.
++import json, mmap, os, re, subprocess, sys
++from datetime import datetime
++
++AGENT = os.path.expanduser("~/.omp/agent")
++CACHE = os.path.expanduser("~/.cache/over9k/omp-limits.json")
++os.environ["PATH"] += ":" + ":".join(os.path.expanduser(p) for p in ("~/.local/bin", "~/.local/share/mise/shims", "/opt/homebrew/bin", "/usr/local/bin"))
++
++
++def run(*args):
++    try:
++        return subprocess.run(args, capture_output=True, text=True, timeout=8).stdout.strip()
++    except Exception:
++        return ""
++
++
++def number(text):
++    try:
++        return float(text)
++    except ValueError:
++        return -1
++
++
++def read_limits():
++    try:
++        at = os.stat(f"{AGENT}/config.yml").st_mtime
++    except OSError:
++        at = 0
++    try:
++        saved = json.load(open(CACHE))
++        if saved["at"] == at:
++            return saved
++    except Exception:
++        pass
++    try:
++        models = json.loads(run("omp", "config", "get", "compaction.modelThresholds") or "{}")
++    except ValueError:
++        models = {}
++    return {"at": at, "models": models, "tokens": number(run("omp", "config", "get", "compaction.thresholdTokens")),
++            "percent": number(run("omp", "config", "get", "compaction.thresholdPercent")), "windows": {}}
++
++
++def limit(conf, provider, model):
++    # As omp's resolveThresholdTokens, for the default reserve.
++    key = f"{provider}/{model}"
++    if key not in conf["windows"]:
++        try:
++            found = json.loads(run("omp", "models", "find", model, "--json"))["models"]
++            conf["windows"][key] = next((m["contextWindow"] for m in found if m["selector"] == key), 0)
++        except Exception:
++            conf["windows"][key] = 0
++    window = conf["windows"][key]
++    if not window:
++        return 0
++    less = lambda w: w - max(int(w * 0.15), 16384)
++    keys = [k for k in conf["models"] if k == key or (k.endswith("*") and key.startswith(k[:-1]))]
++    if keys:
++        rule = str(conf["models"][key if key in keys else max(keys, key=len)])
++        if rule[:1] in "fF":
++            return int(rule[1:])
++        return window * float(rule[:-1]) / 100 if rule.endswith("%") else less(min(window, int(rule)))
++    if conf["tokens"] > 0:
++        return conf["tokens"] if conf["tokens"] < window else less(window)
++    return window * conf["percent"] / 100 if conf["percent"] > 0 else min(less(window), 690000)
++
++
++def last(data, mark, good):
++    # The last line holding `mark` that `good` takes.
++    end = len(data)
++    while (at := data.rfind(mark, 0, end)) >= 0:
++        start = data.rfind(b"\n", 0, at) + 1
++        stop = data.find(b"\n", at)
++        try:
++            entry = json.loads(data[start:stop if stop >= 0 else len(data)])
++            if good(entry):
++                return entry
++        except ValueError:
++            pass
++        end = start
++    return None
++
++
++def info(terminal, conf):
++    pid = json.loads(run("hc", "get", terminal, "--json"))["foreground"]["pid"]
++    tty = run("ps", "-o", "tty=", "-p", str(pid)).replace("/", "-")
++    if not re.fullmatch(r"[\w-]+", tty):
++        return None
++    session = open(f"{AGENT}/terminal-sessions/{tty}").read().split("\n")[1]
++    with open(session, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
++        reply = last(data, b'"role":"assistant"', lambda e: e.get("type") == "message" and e["message"].get("role") == "assistant" and (e["message"].get("usage") or {}).get("totalTokens"))
++        level = last(data, b'"type":"thinking_level_change"', lambda e: e.get("type") == "thinking_level_change")
++    if not reply:
++        return None
++    m, effort = reply["message"], (level or {}).get("thinkingLevel")
++    top = limit(conf, m["provider"], m["model"])
++    name = re.sub(r"^claude-(\w+?)-(\d+)-(\d+)$", lambda x: f"{x[1].capitalize()} {x[2]}.{x[3]}", m["model"])
++    name = re.sub(r"^gpt-([\d.]+)-(\w+)$", lambda x: f"GPT-{x[1]} {x[2].capitalize()}", name)
++    return {"model": name, "id": m["model"], "effort": None if effort in (None, "off", "inherit") else effort,
++            "context": min(100, round(m["usage"]["totalTokens"] * 100 / top)) if top else None,
++            "lastAt": int(datetime.fromisoformat(reply["timestamp"].replace("Z", "+00:00")).timestamp())}
++
++
++conf, out = read_limits(), {}
++before = json.dumps(conf)
++for t in sys.argv[1:]:
++    try:
++        if found := info(t, conf):
++            out[t] = found
++    except Exception:
++        pass
++try:
++    if json.dumps(conf) != before or not os.path.exists(CACHE):
++        os.makedirs(os.path.dirname(CACHE), exist_ok=True)
++        with open(f"{CACHE}.{os.getpid()}", "w") as f:
++            json.dump(conf, f)
++        os.replace(f"{CACHE}.{os.getpid()}", CACHE)
++except OSError:
++    pass
++print(json.dumps(out))
+diff --git a/over9k/subagents.sh b/over9k/subagents.sh
+index e2d6c29..45a2965 100644
+--- a/over9k/subagents.sh
++++ b/over9k/subagents.sh
+@@ -161,9 +161,13 @@ if [ -s "$w.new" ]; then
+     { read -r model; read -r effort; read -r big; } <<EOF
+ $(facts "$j" "$cache.$$.reply")
+ EOF
++    # Claude 5 models auto-compact at 400k (the 1M they can take is used only
++    # past that); older ones: 200k, or 1M with the context-1m beta.
+     window=200000; [ "$big" = 1 ] && window=1000000
++    case "$model" in *claude-*-[5-9]*) window=400000 ;; esac
+     start=$(head -n 1 "$j" | jq -r '.timestamp // empty | sub("\\.[0-9]+Z$"; "Z") | fromdate' 2>/dev/null)
+     tokens=$(jq -r '.message.usage | ((.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0))' "$cache.$$.reply" 2>/dev/null)
++    [ "${tokens:-0}" -gt "$window" ] 2>/dev/null && window=1000000
+     # Its last record, not its file's time: a session started again rewrites those.
+     last=$(tail -n 20 "$j" | jq -r '.timestamp // empty | sub("\\.[0-9]+Z$"; "Z") | fromdate' 2>/dev/null | tail -n 1)
+     replied=0; [ -s "$cache.$$.reply" ] && replied=1
+diff --git a/over9k/thread.svg b/over9k/thread.svg
+new file mode 100644
+index 0000000..1661cc2
+--- /dev/null
++++ b/over9k/thread.svg
+@@ -0,0 +1 @@
++<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/></svg>
