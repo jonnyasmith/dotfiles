@@ -221,7 +221,7 @@ index 0000000..d64af29
 +
 +main()
 diff --git a/over9k/main.js b/over9k/main.js
-index d367078..e22b321 100644
+index d367078..a02f0fe 100644
 --- a/over9k/main.js
 +++ b/over9k/main.js
 @@ -152,6 +152,20 @@ const SSH_PROCS = `for p in $(pgrep -x 'ssh|mosh|mosh-client|tailscale|et'); do
@@ -438,7 +438,7 @@ index d367078..e22b321 100644
      }
      return groups;
    }
-@@ -1126,18 +1230,31 @@ export default class Spaces extends View {
+@@ -1126,18 +1230,34 @@ export default class Spaces extends View {
      const child = (term) => Boolean(live.get(term)?.parent && live.has(live.get(term).parent))
        // A subagent's or a process's live view (view()) too: its row is under the agent.
        || live.get(term)?.labels?.over9k === "view" || Object.values(this.viewers ?? {}).includes(term);
@@ -469,11 +469,14 @@ index d367078..e22b321 100644
        const opt = this.frame.options, two = Boolean(this.tagWhere) || (info && opt.layout === "expanded");
        const prog = (a ?? p).program;
 +      // A thread goes by its title in the project, unless someone named its tab.
-+      const threadName = thread && a && agentName(a, tab, p.cwd) !== tab?.name ? live.get(p.terminal)?.labels?.task : null;
++      // Before it, the prefix of its session's title, if any ("RIFLE: ...": what it's on).
++      const said = thread && a ? agentName(a, tab, p.cwd) : "", task = live.get(p.terminal)?.labels?.task;
++      const prefix = /(?:^|\s)(\p{Lu}[\p{Lu}\p{N} &/+_-]{1,19}:)\s/u.exec(said ?? "")?.[1];
++      const threadName = said && task && said !== tab?.name ? (prefix && !task.startsWith(prefix) ? `${prefix} ${task}` : task) : null;
        // Picked itself, or going with a picked space (its own) or folder row.
        const picked = this.sel.has(`p:${p.pane}`) || this.sel.has(`s:${space.id}`) || (key.startsWith("d:") && this.sel.has(key));
        // Expanded (over9k-options): an agent with info takes two lines, its name
-@@ -1180,29 +1297,47 @@ export default class Spaces extends View {
+@@ -1180,29 +1300,47 @@ export default class Spaces extends View {
          // terminal's is always the terminal's (not whatever it runs now, like sleep's).
          .child(h_flex().flex_none().gap(4).items_center()
            .child(h_flex().w(16).flex_none().justify_center()
@@ -528,7 +531,7 @@ index d367078..e22b321 100644
    }
  
    // Double-click: rename it, as the pane menu's Rename does (over9k-rename: an
-@@ -1618,7 +1753,7 @@ export default class Spaces extends View {
+@@ -1618,7 +1756,7 @@ export default class Spaces extends View {
        const sshed = this.sshedTo(k.address);
        const c = (where || sshed) && this.linkColor(k.address);
        // An agent's details as on any agent row: model, context, time.
@@ -537,7 +540,7 @@ index d367078..e22b321 100644
        const raw = ka && (codex ? (codex.model ? codex : null) : isPi(ka) ? this.piInfo[ka.address] : this.info[ka.address]);
        const info = raw && this.withModel(raw, ka);
        // Herdr's start time when it gives one, else when first seen here.
-@@ -1654,7 +1789,7 @@ export default class Spaces extends View {
+@@ -1654,7 +1792,7 @@ export default class Spaces extends View {
          .child(agentIcon(a.program))
          .child(body(div().text_color(t.muted).child(x.desc || "Subagent"),
            [facts(now - x.at > 60 && "waiting", o.subModel && x.model && modelName(x.model), o.subEffort && effortName(x.effort),
