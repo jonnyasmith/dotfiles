@@ -9,9 +9,9 @@
 # dnf has no separate metadata step: dnf5 `upgrade` refreshes repos itself, so
 # `duu` is one command where `auu` and `nuu` are two.
 {%- if os() == "macos" %}
-alias buu="brew update && brew upgrade"
+alias buu="brew update && brew upgrade && mise upgrade --minimum-release-age 0d"
 {%- elif os() == "linux" %}
-command -v brew >/dev/null && alias buu="brew update && brew upgrade"
+command -v brew >/dev/null && alias buu="brew update && brew upgrade && mise upgrade --minimum-release-age 0d"
 command -v apt  >/dev/null && alias auu="sudo apt update && sudo apt upgrade -y"
 command -v nala >/dev/null && alias nuu="sudo nala update && sudo nala upgrade -y"
 command -v dnf  >/dev/null && alias duu="sudo dnf upgrade -y"
